@@ -11,8 +11,8 @@ static uint8_t s_px[320 * 240 * 4];
 static float s_temp = 7, s_low_t = 4, s_high_t = 15;
 static int s_rain_pct = 20;
 static bool s_fahrenheit;
-static const char *s_place = "San Jose";
-static bool s_failed;
+static const char *s_place = "Springfield";
+static bool s_failed, s_weather_on = true, s_wifi = true;
 static uint32_t s_gen = 1;   /* 0 = no weather yet */
 
 int64_t esp_timer_get_time(void) { return s_now; }
@@ -31,15 +31,19 @@ lv_display_t *bsp_display_start_with_config(const bsp_display_cfg_t *c)
     return d;
 }
 void brushes_snapshot(brush_t out[BRUSH_SLOTS]) { memcpy(out, s_b, sizeof s_b); }
-void brushes_forget(int slot) { (void)slot; }
+static int s_forgotten = -1;
+void brushes_forget(int slot) { s_forgotten = slot; s_b[slot].assigned = false; }
 void brushes_set_name(int slot, const char *n) { (void)slot; (void)n; }
 int history_recent(const uint8_t a[6], history_rec_t *o, int max) { (void)a; (void)o; (void)max; return 0; }
 void stats_load(const uint8_t a[6], stats_t *o) { (void)a; memset(o, 0, sizeof *o); }
-uint32_t wallclock_now(bool *approx) { if (approx) *approx = false; return s_wall; }
+static bool s_wall_rough;
+uint32_t wallclock_now(bool *approx) { if (approx) *approx = s_wall_rough; return s_wall; }
+bool wallclock_set_local(const struct tm *l) { struct tm t = *l; t.tm_isdst = -1; s_wall = (uint32_t)mktime(&t); s_wall_rough = false; return true; }
 bool net_connected(char *ip, size_t n) { if (ip) snprintf(ip, n, "192.0.2.10"); return true; }
+bool net_configured(void) { return s_wifi; }
 int64_t sound_last_us(void) { return 0; }
 int backlight_level(bool on) { return on ? 50 : 0; }
-void weather_get_place(weather_place_t *p) { *p = (weather_place_t){ .enabled = true, .automatic = true, .known = true, .fahrenheit = s_fahrenheit };
+void weather_get_place(weather_place_t *p) { *p = (weather_place_t){ .enabled = s_weather_on, .automatic = true, .known = true, .fahrenheit = s_fahrenheit };
     snprintf(p->name, sizeof p->name, "%s", s_place); }
 uint32_t weather_get(weather_t *w, uint32_t *fetched)
 {
@@ -92,11 +96,11 @@ static void shot(const char *name)
         lv_area_t p = { 2, 2, 317, 237 }, a, b;
         for (int i = 0; i < n; i++) {
             lv_obj_get_coords(l[i], &a);
-            if (a.x1 < p.x1 || a.x2 > p.x2 || a.y2 > p.y2) printf("%s: \"%s\" leaves the panel\n", name, lv_label_get_text(l[i]));
+            if (a.x1 < p.x1 || a.x2 > p.x2 || a.y2 > p.y2) printf("%s: \"%s\" leaves the panel\n", name, lv_label_get_text(l[i])), s_failed = true;
             for (int k = i + 1; k < n; k++) {
                 lv_obj_get_coords(l[k], &b);
                 if (a.x1 <= b.x2 && b.x1 <= a.x2 && a.y1 <= b.y2 && b.y1 <= a.y2)
-                    printf("%s: \"%s\" touches \"%s\"\n", name, lv_label_get_text(l[i]), lv_label_get_text(l[k]));
+                    printf("%s: \"%s\" touches \"%s\"\n", name, lv_label_get_text(l[i]), lv_label_get_text(l[k])), s_failed = true;
             }
         }
     }
@@ -149,7 +153,7 @@ static void test_taps(void)
     s_b[0].running = true;
     s_b[0].adv.state = ORALB_STATE_RUNNING;
     s_b[0].session_s = 83;
-    s_gen++, s_wall = 1797990000, s_temp = 11, s_low_t = 4, s_high_t = 15, s_rain_pct = 35, s_place = "San Jose";
+    s_gen++, s_wall = 1797990000, s_temp = 11, s_low_t = 4, s_high_t = 15, s_rain_pct = 35, s_place = "Springfield";
     pass(1);                expect("brushing", false, true);
     tap(), pass(1);         expect("tap while brushing", true, true);
     shot("clock-brushing");
@@ -182,8 +186,244 @@ static void test_taps(void)
     puts(s_failed ? "taps: FAILED" : "taps: all as expected");
 }
 
+static void check(const char *what, bool ok)
+{
+    if (!ok) {
+        printf("FAIL %s\n", what);
+        s_failed = true;
+    }
+}
+
+/* Lets time pass without any brush being heard. */
+static void quiet(int seconds)
+{
+    for (int i = 0; i < seconds * 5; i++) {
+        s_now += 200000;
+        tick(NULL);
+        lv_tick_inc(200);
+        lv_timer_handler();   /* deletes closed overlays */
+    }
+}
+
+/* A finger moved across the screen, through LVGL's own touch handling. */
+static lv_point_t s_finger;
+static bool s_down;
+static void read_finger(lv_indev_t *i, lv_indev_data_t *d)
+{
+    (void)i;
+    d->point = s_finger;
+    d->state = s_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+static lv_indev_t *s_indev;
+static void finger(int x, int y, bool down)
+{
+    s_finger = (lv_point_t){ x, y };
+    s_down = down;
+    /* As on the Box: LVGL's own timer reads the touch, the screen keeps up. */
+    lv_tick_inc(LV_DEF_REFR_PERIOD);
+    s_now += LV_DEF_REFR_PERIOD * 1000;
+    lv_timer_handler();
+}
+static void swipe(int x0, int y0, int x1, int y1)
+{
+    for (int i = 0; i <= 8; i++) finger(x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * i / 8, true);
+    finger(x1, y1, false);
+    quiet(1);
+}
+static void touch(int x, int y, int ms)
+{
+    for (int t = 0; t <= ms; t += LV_DEF_REFR_PERIOD) finger(x, y, true);
+    finger(x, y, false);
+    quiet(1);
+}
+static void centre(lv_obj_t *o, int *x, int *y)
+{
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    *x = (a.x1 + a.x2) / 2, *y = (a.y1 + a.y2) / 2;
+}
+static void touch_obj(lv_obj_t *o, int ms)
+{
+    int x, y;
+    centre(o, &x, &y);
+    touch(x, y, ms);
+}
+
+static void test_navigation(void)
+{
+    s_indev = lv_indev_create();
+    lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(s_indev, read_finger);
+    memset(s_b, 0, sizeof s_b);
+    s_shown = 0;
+    quiet(200);                      expect("asleep", true, false);
+
+    /* No brush: the pairing hint, and only the way back. */
+    touch_obj(home_brush_button(), 60); expect("first touch only wakes", true, true);
+    touch_obj(home_brush_button(), 60); expect("no brush: pairing", false, true);
+    shot("nav-unpaired");
+    check("no brush: no history button", lv_obj_has_flag(s_p.nav[1], LV_OBJ_FLAG_HIDDEN));
+    swipe(160, 200, 160, 60);        check("no brush: no history", !s_hist);
+    touch(160, 120, 900);            check("no brush: nothing to forget", !s_edit);
+    touch_obj(s_p.nav[3], 60);       expect("back to the clock", true, true);
+
+    /* One brush. */
+    s_b[0] = (brush_t){ .name = "ABCDEFGHIJKLMNO", .assigned = true, .has_model = true, .model_id = 53, .has_last_session = true, .last_session_s = 131 };
+    s_b[0].adv.is_io = true;
+    swipe(240, 180, 60, 180);        expect("one brush: swipe from the clock", false, true);
+    check("one brush: no Other", lv_obj_has_flag(s_p.nav[0], LV_OBJ_FLAG_HIDDEN));
+    shot("nav-one");
+    touch_obj(s_p.nav[1], 60);       check("History opens", s_hist);
+    expect("History keeps the light", false, true);
+    touch(200, 150, 60);             check("a tap closes it", !s_hist);
+    expect("and only that", false, true);
+    touch_obj(s_p.nav[2], 60);       check("Stats opens", s_hist);
+    touch(300, 18, 60);              check("the cross closes it", !s_hist);
+
+    /* Two brushes. */
+    s_b[1] = s_b[0];
+    strcpy(s_b[1].name, "Second");
+    quiet(1);
+    shot("nav-two");
+    touch_obj(s_p.nav[0], 60);       check("Other", s_shown == 1);
+    swipe(240, 120, 60, 120);        check("swipe to the other", s_shown == 0);
+    touch_obj(s_p.nav[3], 60);       expect("Clock", true, true);
+    touch_obj(home_brush_button(), 60); check("the same brush again", s_shown == 0);
+    expect("brush button", false, true);
+    touch(250, 170, 60);             expect("a tap beside the buttons: off", true, false);
+
+    /* Forgetting asks first. */
+    quiet(20);
+    touch(160, 120, 60);
+    touch_obj(home_brush_button(), 60); expect("brush screen", false, true);
+    touch(100, 120, 900);            check("a long press asks", s_edit && s_forgotten == -1);
+    shot("nav-forget");
+    lv_obj_t *keep = lv_obj_get_child(s_edit, 2);
+    touch_obj(keep, 60);             check("Keep keeps it", !s_edit && s_forgotten == -1);
+    touch(100, 120, 900);
+    quiet(65);                       check("unanswered: closes, keeps", !s_edit && s_forgotten == -1);
+    if (!s_backlight_on) touch(160, 120, 60);
+    if (!lv_obj_has_flag(s_home, LV_OBJ_FLAG_HIDDEN)) touch_obj(home_brush_button(), 60);
+    touch(100, 120, 900);            check("asks again", s_edit);
+    lv_obj_t *forget = s_edit ? lv_obj_get_child(s_edit, 3) : NULL;
+    if (forget) touch_obj(forget, 60);
+    check("Forget forgets", s_forgotten == 0 && !s_edit);
+
+    /* While brushing: quadrants, no buttons, no history. */
+    s_b[1].heard = s_b[1].running = true;
+    s_b[1].adv.state = ORALB_STATE_RUNNING;
+    s_b[1].last_heard_us = s_now + 60000000;
+    quiet(1);                        check("brushing takes over", s_shown == 1);
+    expect("brushing", false, true);
+    check("no buttons while brushing", lv_obj_has_flag(s_p.nav[3], LV_OBJ_FLAG_HIDDEN) && !lv_obj_has_flag(s_p.seg[0], LV_OBJ_FLAG_HIDDEN));
+    swipe(160, 200, 160, 60);        check("no history while brushing", !s_hist);
+    touch(160, 120, 60);             expect("tap to the clock", true, true);
+    touch_obj(home_brush_button(), 60); expect("button back to the brush", false, true);
+
+    /* Put down but still awake: the clock can be chosen and stays. */
+    s_b[1].running = false;
+    s_b[1].adv.state = ORALB_STATE_IDLE;
+    quiet(12);                       expect("result", false, true);
+    touch_obj(s_p.nav[3], 60);       expect("Clock with an awake brush", true, true);
+    quiet(5);                        expect("it stays", true, true);
+    s_b[1].running = true;
+    s_b[1].adv.state = ORALB_STATE_RUNNING;
+    quiet(1);                        expect("brushing again takes over", false, true);
+
+    /* Without weather or without Wi-Fi: the plain clock. */
+    s_b[1].running = false;
+    s_b[1].adv.state = ORALB_STATE_SLEEPING;
+    s_wifi = false;
+    s_b[0] = s_b[1];
+    strcpy(s_b[0].name, "ABCDEFGHIJKLMNO");
+    s_b[0].last_session_s = 95;
+    s_b[0].last_session_end_us = s_now - 5 * 3600 * 1000000LL;
+    s_b[1].last_session_time = s_wall - 3 * 86400;
+    s_b[1].last_session_end_us = 0;
+    quiet(140);                      expect("asleep again", true, false);
+    touch(160, 40, 60);              expect("plain clock", true, true);
+    check("it is plain", home_plain());
+    shot("plain-two");
+    touch_obj(home_brush_card(0), 60); check("card 1 opens brush 1", s_shown == 0);
+    expect("card 1", false, true);
+    touch_obj(s_p.nav[3], 60);       expect("back", true, true);
+    touch_obj(home_brush_card(1), 60); check("card 2 opens brush 2", s_shown == 1);
+    touch_obj(s_p.nav[3], 60);
+    s_b[0].assigned = false;
+    s_b[1].last_session_time = 0;
+    shot("plain-one");
+    s_b[1].has_last_session = false;
+    s_wall = 0;
+    shot("plain-no-time");
+    s_b[1].assigned = false;
+    s_wall = 1797990000;
+    shot("plain-unpaired");
+    touch(160, 180, 60);             expect("a tap turns it off", true, false);
+    s_b[1].assigned = s_b[1].running = true;
+    s_b[1].session_s = 83;
+    s_b[1].adv.state = ORALB_STATE_RUNNING;
+    s_b[1].last_heard_us = s_now + 60000000;
+    quiet(1);                        expect("brushing", false, true);
+    touch(160, 120, 60);             expect("tap to the plain clock", true, true);
+    shot("plain-brushing");
+    s_b[1].running = false;
+    s_b[1].adv.state = ORALB_STATE_SLEEPING;
+    s_wifi = true, s_weather_on = false;
+    quiet(140);
+    touch(160, 40, 60);              check("weather off: plain", home_plain());
+    s_weather_on = true;
+    s_gen++;
+    quiet(1);                        check("weather on: not plain", !home_plain());
+    shot("weather-back");
+
+    /* Setting the time by hand. */
+    char text[32], want[32];
+    time_t at;
+    const int leap = (first_year() + 3) / 4 * 4;   /* the tests must not age */
+    snprintf(want, sizeof want, "%d-02-29 23:59", leap);
+#define TIME_IS(what, want) (at = s_wall, strftime(text, sizeof text, "%F %H:%M", localtime(&at)), \
+                             strcmp(text, want) ? printf("got %s\n", text) : 0, check(what, !strcmp(text, want)))
+    s_b[0].assigned = true;
+    s_wifi = false, s_wall = 0;
+    quiet(200);                      expect("dark", true, false);
+    touch(160, 50, 60);              check("a waking touch doesn't open it", !s_edit);
+    touch(160, 50, 60);              check("a tap on the unset clock opens it", s_edit);
+    shot("time-unset");
+    expect("with the clock behind", true, true);
+    touch(80, 215, 60);              check("Cancel changes nothing", !s_edit && !s_wall);
+    touch(160, 110, 60);             check("open again", s_edit);
+    lv_roller_set_selected(s_roller[R_MONTH], 1, LV_ANIM_OFF);
+    lv_roller_set_selected(s_roller[R_DAY], 30, LV_ANIM_OFF);
+    lv_roller_set_selected(s_roller[R_YEAR], leap - first_year(), LV_ANIM_OFF);
+    lv_roller_set_selected(s_roller[R_HOUR], 23, LV_ANIM_OFF);
+    lv_roller_set_selected(s_roller[R_MINUTE], 59, LV_ANIM_OFF);
+    touch(240, 215, 60);             TIME_IS("Feb 31 in a leap year", want);
+    check("closed", !s_edit);
+    touch(160, 50, 60);              expect("a right clock: a tap turns it off", true, false);
+    touch(160, 50, 60);
+    touch(160, 50, 900);             check("holding opens it", s_edit);
+    for (int i = 0; i <= 10; i++) finger(236, 100 - i * 4, true);   /* one row up, slowly */
+    for (int i = 0; i < 10; i++) finger(236, 60, true);
+    finger(236, 60, false);
+    quiet(2);
+    check("the hour goes round from 23 to 0", lv_roller_get_selected(s_roller[R_HOUR]) == 0);
+    shot("time-set");
+    snprintf(want, sizeof want, "%d-02-29 00:59", leap);
+    touch(240, 215, 60);             TIME_IS("saved by finger", want);
+    s_wall_rough = true;
+    shot("time-after-power-loss");
+    touch(160, 50, 60);              check("a rough clock: a tap opens it", s_edit);
+    quiet(65);                       check("left alone: closes, nothing saved", !s_edit && s_wall_rough);
+    s_wifi = true, s_weather_on = false;
+    if (!s_backlight_on) touch(160, 50, 60);
+    touch(160, 50, 900);             check("with Wi-Fi it is not set by hand", !s_edit);
+    s_wall_rough = false, s_weather_on = true;
+    puts(s_failed ? "navigation: FAILED" : "navigation: all as expected");
+}
+
 int main(void)
 {
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* what failed is shown even if it gets stuck */
     setenv("TZ", "PST8PDT,M3.2.0,M11.1.0", 1);
     tzset();
     s_wall = 1797990000;                 /* Tue Dec 22 2026, 17:40 */
@@ -222,5 +462,6 @@ int main(void)
     s_b[0].last_session_end_us = s_now - 60000000;
     shot("finished");
     test_taps();
+    test_navigation();
     return s_failed;
 }

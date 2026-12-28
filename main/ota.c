@@ -1,34 +1,84 @@
 #include "ota.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 
+#include "ble_scan.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lwip/sockets.h"
 #include "net.h"
+#include "ota_health.h"
 #include "ota_image.h"
+#include "ui.h"
 
-#define CONFIRM_TIMEOUT_S 180
 #define PART 4096   /* smaller than the smallest size accepted below */
 
 static const char *TAG = "ota";
 
-/* A new version proves itself by getting back online, so a broken one can
- * still be replaced over Wi-Fi; without Wi-Fi set up, by running a while. */
-static void confirm_task(void *arg)
+static volatile bool s_trial;     /* this version isn't confirmed yet */
+static volatile bool s_started;
+static health_t s_health;         /* written by trial_task only */
+
+/* Asks our own web server for the page, as a phone would. */
+static bool web_answers(void)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        return false;
+    }
+    struct timeval limit = { .tv_sec = 5 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
+    struct sockaddr_in to = {
+        .sin_family = AF_INET, .sin_port = htons(80), .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+    };
+    static const char ask[] = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    char answer[16] = "";
+    size_t n = 0;
+    if (connect(fd, (struct sockaddr *)&to, sizeof to) == 0 && send(fd, ask, sizeof ask - 1, 0) == sizeof ask - 1) {
+        int r;
+        while (n < sizeof answer - 1 && (r = recv(fd, answer + n, sizeof answer - 1 - n, 0)) > 0) {
+            n += r;
+        }
+    }
+    close(fd);
+    return health_web_answer(answer);
+}
+
+/* A new version must show that everything works before it may stay;
+ * otherwise the previous one comes back. */
+static void trial_task(void *arg)
 {
     (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(20000));
-    for (int s = 20; s < CONFIRM_TIMEOUT_S && net_configured() && !net_connected(NULL, 0); s++) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
-    if (!net_configured() || net_connected(NULL, 0)) {
-        esp_ota_mark_app_valid_cancel_rollback();
-        ESP_LOGI(TAG, "new version confirmed");
+    int good_since = -1;
+    uint32_t beats = ui_beats();
+    health_verdict_t v;
+    do {
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        health_t h = { .started = s_started };
+        uint32_t b = ui_beats();
+        h.screen = b != beats;
+        beats = b;
+        if (h.started) {
+            h.bluetooth = ble_scan_active();
+            h.wifi = !net_configured() || net_connected(NULL, 0);
+            h.web = h.wifi && (!net_configured() || web_answers());
+        }
+        s_health = h;
+        v = health_judge(&h, (int)(esp_timer_get_time() / 1000000), &good_since);
+    } while (v == HEALTH_WAIT);
+    if (v == HEALTH_KEEP) {
+        if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+            s_trial = false;
+            ESP_LOGI(TAG, "new version confirmed");
+        }
     } else {
-        ESP_LOGE(TAG, "new version did not get online; going back");
+        ESP_LOGE(TAG, "new version failed its trial; going back");
         esp_ota_mark_app_invalid_rollback_and_reboot();
     }
     vTaskDelete(NULL);
@@ -39,7 +89,27 @@ void ota_start(void)
     esp_ota_img_states_t state;
     const esp_partition_t *p = esp_ota_get_running_partition();
     if (esp_ota_get_state_partition(p, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY) {
-        xTaskCreate(confirm_task, "ota_confirm", 3072, NULL, 2, NULL);
+        s_trial = true;
+        if (xTaskCreate(trial_task, "ota_trial", 4096, NULL, 2, NULL) != pdPASS) {
+            ESP_LOGE(TAG, "no trial task");   /* unconfirmed: the next restart goes back */
+        }
+    }
+}
+
+void ota_started(void)
+{
+    s_started = true;
+}
+
+void ota_trial_text(char *buf, size_t n)
+{
+    buf[0] = '\0';
+    if (s_trial) {
+        health_t h = s_health;
+        snprintf(buf, n, " | on trial, waiting for:%s%s%s%s%s%s", h.started ? "" : " startup",
+                 h.screen ? "" : " screen", h.bluetooth ? "" : " bluetooth", h.wifi ? "" : " wifi",
+                 h.web ? "" : " web",
+                 h.started && h.screen && h.bluetooth && h.wifi && h.web ? " a few more seconds" : "");
     }
 }
 

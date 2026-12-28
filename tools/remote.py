@@ -77,10 +77,32 @@ def update(path):
     for _ in range(30):
         try:
             print("Box runs:", request("/api/version", timeout=5).strip())
-            return
+            break
         except SystemExit:
             time.sleep(2)
-    sys.exit("The Box did not come back within a minute; check its screen.")
+    else:
+        sys.exit("The Box did not come back within a minute. If the new version is broken, "
+                 "the Box goes back to the old one within about 4 minutes.")
+    # The Box keeps the new version only once everything in it works.
+    want = image[48:80].split(b"\0")[0].decode(errors="replace")
+    waiting, said = "", None
+    for _ in range(80):
+        try:
+            now = request("/api/version", timeout=5).strip()
+        except SystemExit:
+            time.sleep(3)
+            continue
+        if now.split(" ")[0] != want:
+            sys.exit(f"The new version did not pass its trial{waiting}. The Box went back: {now}")
+        if " | on trial" not in now:
+            print("The new version is confirmed.")
+            return
+        waiting = " (" + now.split(" | on trial, ")[-1] + ")"
+        if waiting != said:
+            print("On trial" + waiting)
+            said = waiting
+        time.sleep(3)
+    sys.exit("The new version is still not confirmed; check it with: tools/remote.py version")
 
 
 def location(place, fahrenheit):

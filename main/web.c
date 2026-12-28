@@ -138,14 +138,15 @@ static esp_err_t get_version(httpd_req_t *req)
         [ESP_RST_WDT] = "HANG", [ESP_RST_BROWNOUT] = "LOW VOLTAGE", [ESP_RST_USB] = "USB",
     };
     unsigned r = esp_reset_reason();
-    char buf[256];
+    char buf[360], trial[96];
+    ota_trial_text(trial, sizeof trial);
     /* Lowest values since the start; the stack is this web server's. */
-    snprintf(buf, sizeof buf, "%s %s %s | up %u s after %s | lowest free: memory %u, block %u, stack %u\n",
+    snprintf(buf, sizeof buf, "%s %s %s | up %u s after %s | lowest free: memory %u, block %u, stack %u%s\n",
              d->version, d->date, d->time, (unsigned)(esp_timer_get_time() / 1000000),
              r < sizeof why / sizeof why[0] && why[r] ? why[r] : "unknown",
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-             (unsigned)uxTaskGetStackHighWaterMark(NULL));
+             (unsigned)uxTaskGetStackHighWaterMark(NULL), trial);
     httpd_resp_set_type(req, "text/plain");
     return httpd_resp_sendstr(req, buf);
 }

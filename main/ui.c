@@ -16,12 +16,13 @@
  * Backlight: on while a brush is running and for a while after, on touch,
  * otherwise off. Swipe left/right to see the other brush (a running brush
  * takes the screen back), tap for the clock screen while brushing and to turn
- * the screen off otherwise, swipe up for the history,
- * down for 30-day statistics, tap the name to rename it, long-press to forget.
+ * the screen off otherwise (an idle brush has buttons for all this), swipe up for the history,
+ * down for 30-day statistics, tap the name to rename it, long-press to forget it (asks first).
  */
 #include "ui.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -48,6 +49,7 @@
 #define QUIET_AFTER_OFF_S 15    /* sound doesn't relight a screen just turned off */
 #define STALE_S 15              /* no advert for this long = out of range */
 #define PANEL_W 316
+#define NAV 4                   /* buttons under an idle brush */
 #define RING_W 14
 
 #define COL_BG lv_color_hex(0x0B0F14)
@@ -64,6 +66,7 @@ static const char *TAG = "ui";
 typedef struct {
     lv_obj_t *panel, *title, *clock, *date, *arc, *time, *state, *mode, *warn;
     lv_obj_t *seg[MAX_SECTORS];
+    lv_obj_t *nav[NAV];
 } panel_t;
 
 static panel_t s_p;
@@ -100,10 +103,17 @@ static void fmt_mmss(char *buf, size_t n, unsigned s)
 
 /* ---- Rename screen -------------------------------------------------- */
 
-static lv_obj_t *s_edit;        /* overlay on the top layer while renaming */
+static lv_obj_t *s_edit;        /* overlay: renaming, forgetting, setting the time */
 static lv_obj_t *s_edit_ta;
 static int s_edit_slot = -1;
 static bool s_press_was_dark;   /* this press only woke the screen */
+
+static void on_touch(lv_event_t *e)
+{
+    (void)e;
+    s_press_was_dark = !s_backlight_on;
+    wake(AWAKE_AFTER_TOUCH_S);
+}
 
 static void close_editor(void)
 {
@@ -127,6 +137,89 @@ static void on_keyboard(lv_event_t *e)
     }
 }
 
+/* Empty full-screen overlay about one brush, or -1. */
+static void open_dialog(int slot)
+{
+    s_edit_slot = slot;
+    s_edit = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_edit);
+    lv_obj_set_size(s_edit, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_edit, COL_BG, 0);
+    lv_obj_set_style_bg_opa(s_edit, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_edit, LV_OBJ_FLAG_CLICKABLE);   /* swallow touches */
+    lv_obj_remove_flag(s_edit, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+/* Button with a text; its presses count as touches like any other. */
+static lv_obj_t *button(lv_obj_t *parent, const char *text, const lv_font_t *f, lv_color_t bg, lv_event_cb_t cb)
+{
+    lv_obj_t *b = lv_obj_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_style_bg_color(b, bg, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(b, 8, 0);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(b, on_touch, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_t *l = lv_label_create(b);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, COL_TEXT, 0);
+    lv_label_set_text(l, text);
+    lv_obj_center(l);
+    return b;
+}
+
+static void on_forget(lv_event_t *e)
+{
+    (void)e;
+    if (s_edit && !s_press_was_dark) {
+        brushes_forget(s_edit_slot);
+        close_editor();
+    }
+}
+
+static void on_keep(lv_event_t *e)
+{
+    (void)e;
+    close_editor();
+}
+
+/* A long press only asks; the brush goes when the button is tapped. */
+static void ask_forget(int slot)
+{
+    brush_t b[BRUSH_SLOTS];
+    brushes_snapshot(b);
+    if (s_edit || !b[slot].assigned) {
+        return;
+    }
+    open_dialog(slot);
+    char name[BRUSH_NAME_MAX + 1];
+    snprintf(name, sizeof name, "%s", b[slot].name);
+    lv_obj_t *q = lv_label_create(s_edit);
+    lv_obj_set_style_text_font(q, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(q, COL_TEXT, 0);
+    lv_obj_set_style_text_align(q, LV_TEXT_ALIGN_CENTER, 0);
+    if (name[0]) {
+        lv_label_set_text_fmt(q, "Forget this brush?\n%s", name);
+    } else {
+        lv_label_set_text_fmt(q, "Forget this brush?\nBrush %d", slot + 1);
+    }
+    lv_obj_align(q, LV_ALIGN_TOP_MID, 0, 28);
+    lv_obj_t *why = lv_label_create(s_edit);
+    lv_obj_set_style_text_font(why, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(why, COL_DIM, 0);
+    lv_obj_set_style_text_align(why, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(why, "Its name and history are kept.\nBrush with it to pair it again.");
+    lv_obj_align(why, LV_ALIGN_TOP_MID, 0, 94);
+    lv_obj_t *no = button(s_edit, "Keep", &lv_font_montserrat_20, COL_TRACK, on_keep);
+    lv_obj_set_size(no, 140, 56);
+    lv_obj_align(no, LV_ALIGN_BOTTOM_LEFT, 14, -20);
+    lv_obj_t *yes = button(s_edit, "Forget", &lv_font_montserrat_20, COL_HIGH, on_forget);
+    lv_obj_set_size(yes, 140, 56);
+    lv_obj_align(yes, LV_ALIGN_BOTTOM_RIGHT, -14, -20);
+}
+
 static void open_editor(int slot)
 {
     if (s_edit) {
@@ -137,15 +230,7 @@ static void open_editor(int slot)
     if (!b[slot].assigned) {
         return;   /* no brush to name yet */
     }
-    s_edit_slot = slot;
-
-    s_edit = lv_obj_create(lv_layer_top());
-    lv_obj_remove_style_all(s_edit);
-    lv_obj_set_size(s_edit, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_style_bg_color(s_edit, COL_BG, 0);
-    lv_obj_set_style_bg_opa(s_edit, LV_OPA_COVER, 0);
-    lv_obj_add_flag(s_edit, LV_OBJ_FLAG_CLICKABLE);   /* swallow touches */
-    lv_obj_remove_flag(s_edit, LV_OBJ_FLAG_SCROLLABLE);
+    open_dialog(slot);
 
     lv_obj_t *hint = lv_label_create(s_edit);
     lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
@@ -169,6 +254,110 @@ static void open_editor(int slot)
     lv_keyboard_set_textarea(kb, s_edit_ta);
     lv_obj_add_event_cb(kb, on_keyboard, LV_EVENT_READY, NULL);
     lv_obj_add_event_cb(kb, on_keyboard, LV_EVENT_CANCEL, NULL);
+}
+
+/* ---- Setting the time without Wi-Fi ---------------------------------- */
+
+enum { R_MONTH, R_DAY, R_YEAR, R_HOUR, R_MINUTE, ROLLERS };
+#define YEARS 20
+static lv_obj_t *s_roller[ROLLERS];
+
+static int first_year(void)
+{
+    return atoi(__DATE__ + 7);   /* "Dec 27 2026": it can't be earlier than this */
+}
+
+static int days_in_month(int year, int month)
+{
+    static const int days[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    return days[month] + (month == 1 && leap);
+}
+
+static void on_time_save(lv_event_t *e)
+{
+    (void)e;
+    if (!s_edit) {
+        return;
+    }
+    int v[ROLLERS];
+    for (int i = 0; i < ROLLERS; i++) {
+        v[i] = (int)lv_roller_get_selected(s_roller[i]);
+    }
+    int year = first_year() + v[R_YEAR], last = days_in_month(year, v[R_MONTH]);
+    struct tm t = {
+        .tm_year = year - 1900, .tm_mon = v[R_MONTH],
+        .tm_mday = LV_MIN(v[R_DAY] + 1, last),   /* Feb 31: the last day of February */
+        .tm_hour = v[R_HOUR], .tm_min = v[R_MINUTE],
+    };
+    wallclock_set_local(&t);
+    close_editor();
+}
+
+/* From the internet it would be set again anyway. */
+static bool time_by_hand(void)
+{
+    return !net_configured() || !wallclock_now(NULL);
+}
+
+static void open_time(void)
+{
+    if (s_edit || !time_by_hand()) {
+        return;
+    }
+    struct tm t = { .tm_year = first_year() - 1900, .tm_mday = 1, .tm_hour = 12 };
+    time_t now = wallclock_now(NULL);
+    if (now) {
+        localtime_r(&now, &t);
+    }
+    open_dialog(-1);
+    lv_obj_t *head = lv_label_create(s_edit);
+    lv_obj_set_style_text_font(head, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(head, COL_DIM, 0);
+    lv_label_set_text(head, "Set the date and time");
+    lv_obj_align(head, LV_ALIGN_TOP_MID, 0, 8);
+
+    static const struct { int x, w, count, from; const char *fmt; } r[ROLLERS] = {
+        { 8, 62, 12, 0, NULL }, { 74, 46, 31, 1, "%d" }, { 124, 68, YEARS, 0, "%d" },
+        { 212, 48, 24, 0, "%02d" }, { 264, 48, 60, 0, "%02d" },
+    };
+    const int at[ROLLERS] = { t.tm_mon, t.tm_mday - 1, LV_CLAMP(0, t.tm_year + 1900 - first_year(), YEARS - 1),
+                              t.tm_hour, t.tm_min };
+    for (int i = 0; i < ROLLERS; i++) {
+        char text[60 * 5 + 1] = "Jan\nFeb\nMar\nApr\nMay\nJun\nJul\nAug\nSep\nOct\nNov\nDec";
+        size_t n = 0;
+        for (int k = 0; r[i].fmt && k < r[i].count; k++) {
+            n += snprintf(text + n, sizeof text - n, k ? "\n" : "%s", "");
+            n += snprintf(text + n, sizeof text - n, r[i].fmt, k + (i == R_YEAR ? first_year() : r[i].from));
+        }
+        lv_obj_t *o = s_roller[i] = lv_roller_create(s_edit);
+        lv_obj_set_style_text_font(o, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(o, COL_DIM, 0);
+        lv_obj_set_style_text_line_space(o, 16, 0);
+        lv_obj_set_style_bg_color(o, COL_PANEL, 0);
+        lv_obj_set_style_border_width(o, 0, 0);
+        lv_obj_set_style_pad_hor(o, 0, 0);
+        lv_obj_set_style_text_align(o, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_bg_color(o, COL_TRACK, LV_PART_SELECTED);
+        lv_obj_set_style_text_color(o, COL_TEXT, LV_PART_SELECTED);
+        /* The hour and minute go round. */
+        lv_roller_set_options(o, text, i >= R_HOUR ? LV_ROLLER_MODE_INFINITE : LV_ROLLER_MODE_NORMAL);
+        lv_roller_set_visible_row_count(o, 3);
+        lv_obj_set_width(o, r[i].w);
+        lv_obj_set_pos(o, r[i].x, 42);
+        lv_roller_set_selected(o, (uint32_t)at[i], LV_ANIM_OFF);
+    }
+    lv_obj_t *colon = lv_label_create(s_edit);
+    lv_obj_set_style_text_font(colon, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(colon, COL_TEXT, 0);
+    lv_label_set_text(colon, ":");
+    lv_obj_align_to(colon, s_roller[R_HOUR], LV_ALIGN_OUT_RIGHT_MID, 0, 0);
+    lv_obj_t *no = button(s_edit, "Cancel", &lv_font_montserrat_20, COL_TRACK, on_keep);
+    lv_obj_set_size(no, 148, 52);
+    lv_obj_align(no, LV_ALIGN_BOTTOM_LEFT, 8, -8);
+    lv_obj_t *yes = button(s_edit, "Save", &lv_font_montserrat_20, COL_RUN, on_time_save);
+    lv_obj_set_size(yes, 148, 52);
+    lv_obj_align(yes, LV_ALIGN_BOTTOM_RIGHT, -8, -8);
 }
 
 /* ---- History and statistics screens --------------------------------- */
@@ -350,24 +539,28 @@ static void open_history(int slot)
 
 /* ---- Panel touch ---------------------------------------------------- */
 
-static void on_touch(lv_event_t *e)
-{
-    (void)e;
-    s_press_was_dark = !s_backlight_on;
-    wake(AWAKE_AFTER_TOUCH_S);
-}
-
-/* A tap on a lit screen (not on the name) turns it off. While a brush runs
- * the next tick lights it again. */
 static bool in_use(int64_t now)
 {
     return s_ran_us && now - s_ran_us < (int64_t)IN_USE_S * 1000000;
 }
 
-/* While brushing: the other screen (brush or clock). Otherwise: off. */
+/* The time was never set, or is only roughly right after a power loss. */
+static bool time_needs_setting(void)
+{
+    bool approx = false;
+    uint32_t now = wallclock_now(&approx);
+    return time_by_hand() && (!now || approx) && !in_use(esp_timer_get_time());
+}
+
+/* While brushing: the other screen (brush or clock). A clock that is wrong:
+ * set it. Otherwise: off. */
 static void on_tap(lv_event_t *e)
 {
     if (s_press_was_dark || lv_event_get_target_obj(e) == s_p.title || s_edit) {
+        return;
+    }
+    if (lv_event_get_target_obj(e) == home_time_area() && time_needs_setting()) {
+        open_time();
         return;
     }
     int64_t now = esp_timer_get_time();
@@ -388,38 +581,96 @@ static void on_title_click(lv_event_t *e)
     }
 }
 
-/* Swipe left/right: show the other paired brush and its last session. */
+/* Shows the brush panel for a while. */
+static void show_brush(int slot)
+{
+    s_shown = slot;   /* drawn by the next tick */
+    s_want_clock = false;
+    s_brush_until_us = esp_timer_get_time() + (int64_t)AWAKE_AFTER_TOUCH_S * 1000000;
+}
+
+/* The next paired brush, starting `first` steps from the shown one; the
+ * shown one if there is no other. */
+static int next_brush(int first, int step)
+{
+    brush_t b[BRUSH_SLOTS];
+    brushes_snapshot(b);
+    for (int n = first; n < BRUSH_SLOTS; n++) {
+        int i = (s_shown + n * step) % BRUSH_SLOTS;
+        if (b[i].assigned) {
+            return i;
+        }
+    }
+    return s_shown;
+}
+
+static void on_brush_button(lv_event_t *e)
+{
+    (void)e;
+    if (!s_press_was_dark) {
+        show_brush(next_brush(0, 1));
+    }
+}
+
+/* A brush's card on the plain clock screen. */
+static void on_brush_card(lv_event_t *e)
+{
+    if (!s_press_was_dark) {
+        show_brush((int)(intptr_t)lv_event_get_user_data(e));
+    }
+}
+
+static void on_nav(lv_event_t *e)
+{
+    if (s_press_was_dark || s_edit) {
+        return;
+    }
+    lv_obj_t *o = lv_event_get_current_target_obj(e);
+    if (o == s_p.nav[0]) {
+        show_brush(next_brush(1, 1));
+    } else if (o == s_p.nav[1]) {
+        open_history(s_shown);
+    } else if (o == s_p.nav[2]) {
+        open_stats(s_shown);
+    } else {
+        s_brush_until_us = 0;
+        s_want_clock = true;
+    }
+}
+
+/* Swipe left/right: from the clock to the brush, then to the other one. */
 static void on_gesture(lv_event_t *e)
 {
     (void)e;
     lv_indev_t *indev = lv_indev_active();
     lv_dir_t dir = lv_indev_get_gesture_dir(indev);
     lv_indev_wait_release(indev);   /* the swipe is not also a tap or a hold */
-    if (s_press_was_dark) {
+    if (s_press_was_dark || s_edit) {
         return;
     }
-    if (dir == LV_DIR_TOP) {
-        open_history(s_shown);
-        return;
-    }
-    if (dir == LV_DIR_BOTTOM) {
-        open_stats(s_shown);
+    if (dir == LV_DIR_TOP || dir == LV_DIR_BOTTOM) {
+        if (in_use(esp_timer_get_time())) {
+            return;   /* it would close again at once */
+        }
+        if (dir == LV_DIR_TOP) {
+            open_history(s_shown);
+        } else {
+            open_stats(s_shown);
+        }
         return;
     }
     if (dir != LV_DIR_LEFT && dir != LV_DIR_RIGHT) {
         return;
     }
-    brush_t b[BRUSH_SLOTS];
-    brushes_snapshot(b);
-    int step = dir == LV_DIR_LEFT ? 1 : BRUSH_SLOTS - 1;
-    for (int n = 1; n < BRUSH_SLOTS; n++) {
-        int i = (s_shown + n * step) % BRUSH_SLOTS;
-        if (b[i].assigned) {
-            s_shown = i;   /* drawn by the next tick */
-            s_want_clock = false;
-            s_brush_until_us = esp_timer_get_time() + (int64_t)AWAKE_AFTER_TOUCH_S * 1000000;
-            break;
-        }
+    bool clock = !lv_obj_has_flag(s_home, LV_OBJ_FLAG_HIDDEN);
+    show_brush(next_brush(clock ? 0 : 1, dir == LV_DIR_LEFT ? 1 : BRUSH_SLOTS - 1));
+}
+
+static void on_time_hold(lv_event_t *e)
+{
+    (void)e;
+    if (!s_press_was_dark && !in_use(esp_timer_get_time())) {
+        open_time();
     }
 }
 
@@ -427,11 +678,12 @@ static void on_long_press(lv_event_t *e)
 {
     (void)e;
     if (!s_press_was_dark) {
-        brushes_forget(s_shown);
+        ask_forget(s_shown);
     }
     wake(AWAKE_AFTER_TOUCH_S);
 }
 
+_Static_assert(HOME_BRUSHES == BRUSH_SLOTS, "a card for every brush");
 _Static_assert(BRUSH_MAP_S == TARGET_S, "ring marks assume one full turn");
 
 /* Draws the too-hard marks over the ring, one arc per run of seconds. */
@@ -561,6 +813,11 @@ static void build_panel(lv_obj_t *scr)
         lv_obj_set_y(p->seg[s], 210);
         lv_obj_set_height(p->seg[s], 14);
     }
+    static const char *const names[NAV] = { "Other", "History", "Stats", "Clock" };
+    for (int i = 0; i < NAV; i++) {
+        p->nav[i] = button(p->panel, names[i], &lv_font_montserrat_14, COL_TRACK, on_nav);
+        lv_obj_set_ext_click_area(p->nav[i], 3);
+    }
 }
 
 static void layout_segments(panel_t *p, int count, int current, int done_upto, lv_color_t active)
@@ -598,6 +855,25 @@ static void fmt_ago(char *buf, size_t n, int64_t us)
     } else {
         snprintf(buf, n, "%dd ago", (int)(m / 1440));
     }
+}
+
+/* How long ago the last session was, "" if unknown; returns whether that is
+ * only roughly known. */
+static bool last_session_ago(const brush_t *b, int64_t now, char *ago, size_t n)
+{
+    /* From before this boot, only the clock can tell. */
+    bool approx = false;
+    uint32_t wall = wallclock_now(&approx);
+    ago[0] = '\0';
+    if (b->last_session_end_us) {
+        fmt_ago(ago, n, now - b->last_session_end_us);
+        return false;
+    }
+    if (b->last_session_time && wall >= b->last_session_time) {
+        fmt_ago(ago, n, (int64_t)(wall - b->last_session_time) * 1000000);
+        return approx || b->last_session_approx;
+    }
+    return false;
 }
 
 static void render_panel(panel_t *p, int i, const brush_t *b, int64_t now)
@@ -675,17 +951,8 @@ static void render_panel(panel_t *p, int i, const brush_t *b, int64_t now)
         lv_arc_set_value(p->arc, secs > TARGET_S ? TARGET_S : secs);
         lv_obj_set_style_arc_color(p->arc, secs >= TARGET_S ? COL_DONE : COL_DIM, LV_PART_INDICATOR);
         layout_segments(p, count, 0, secs >= TARGET_S ? count : 0, COL_DONE);
-        /* From before this boot, only the clock can tell how long ago. */
-        char ago[16] = "";
-        bool approx = false;
-        uint32_t wall = wallclock_now(&approx);
-        if (b->last_session_end_us) {
-            approx = false;
-            fmt_ago(ago, sizeof ago, now - b->last_session_end_us);
-        } else if (b->last_session_time && wall >= b->last_session_time) {
-            approx |= b->last_session_approx;
-            fmt_ago(ago, sizeof ago, (int64_t)(wall - b->last_session_time) * 1000000);
-        }
+        char ago[16];
+        bool approx = last_session_ago(b, now, ago, sizeof ago);
         snprintf(buf, sizeof buf, "Last session %s%s", approx && ago[0] ? "~" : "", ago);
         lv_label_set_text(p->mode, buf);
         if (b->last_high_pressure_count) {
@@ -716,6 +983,33 @@ static void set_backlight(bool on)
         shown = level;
         bsp_display_brightness_set(level);
         ESP_LOGI(TAG, "backlight %d%%", level);
+    }
+}
+
+/* While a brush is idle its quadrants say nothing: buttons take their place.
+ * Only those that lead somewhere are shown. */
+static void layout_nav(panel_t *p, const brush_t *b, bool brushing)
+{
+    int paired = 0;
+    for (int i = 0; i < BRUSH_SLOTS; i++) {
+        paired += b[i].assigned;
+    }
+    bool here = b[s_shown].assigned;
+    const bool show[NAV] = { paired > (here ? 1 : 0), here, here, true };
+    int n = 0, k = 0;
+    for (int i = 0; i < NAV; i++) {
+        n += show[i];
+    }
+    int w = n > 1 ? (292 - 8 * (n - 1)) / n : 120;
+    for (int i = 0; i < NAV; i++) {
+        lv_obj_set_flag(p->nav[i], LV_OBJ_FLAG_HIDDEN, brushing || !show[i]);
+        if (show[i]) {
+            lv_obj_set_size(p->nav[i], w, 32);
+            lv_obj_set_pos(p->nav[i], (n > 1 ? 12 : (PANEL_W - w) / 2) + k++ * (w + 8), 201);
+        }
+    }
+    for (int s = 0; s < MAX_SECTORS && !brushing; s++) {
+        lv_obj_add_flag(p->seg[s], LV_OBJ_FLAG_HIDDEN);
     }
 }
 
@@ -768,10 +1062,11 @@ static void choose_screen(const brush_t *b, int64_t now)
 {
     static bool was_awake[BRUSH_SLOTS];
     static int64_t sound_seen_us;
-    bool any = false;
+    bool any = false, picked_up = false;
     for (int i = 0; i < BRUSH_SLOTS; i++) {
         bool awake = brush_awake(&b[i], now);
         if (awake && !was_awake[i]) {
+            picked_up |= !in_use(now);
             wake(AWAKE_AFTER_TOUCH_S);
             if (!(b[s_shown].running && brush_awake(&b[s_shown], now))) {
                 s_shown = i;
@@ -787,10 +1082,15 @@ static void choose_screen(const brush_t *b, int64_t now)
             wake(AWAKE_AFTER_SOUND_S);
         }
     }
-    if (!in_use(now)) {
-        s_want_clock = false;   /* the choice ends with the brushing: show the result */
+    /* The clock stays chosen until brushing starts or ends (then the result
+     * is shown), a brush is picked up, or nothing else would be shown anyway. */
+    static bool was_in_use;
+    bool use = in_use(now);
+    if (use != was_in_use || picked_up || (!use && !any && now >= s_brush_until_us)) {
+        s_want_clock = false;
     }
-    bool brush = (any || now < s_brush_until_us || s_edit) && !s_want_clock;
+    was_in_use = use;
+    bool brush = (any || now < s_brush_until_us || (s_edit && s_edit_slot >= 0)) && !s_want_clock;
     if (brush == lv_obj_has_flag(s_home, LV_OBJ_FLAG_HIDDEN)) {
         return;
     }
@@ -802,9 +1102,17 @@ static void choose_screen(const brush_t *b, int64_t now)
     }
 }
 
+static volatile uint32_t s_beats;
+
+uint32_t ui_beats(void)
+{
+    return s_beats;
+}
+
 static void tick(lv_timer_t *t)
 {
     (void)t;
+    s_beats = s_beats + 1;
     brush_t b[BRUSH_SLOTS];
     brushes_snapshot(b);
     int64_t now = esp_timer_get_time();
@@ -830,8 +1138,22 @@ static void tick(lv_timer_t *t)
     choose_screen(b, now);
     if (lv_obj_has_flag(s_home, LV_OBJ_FLAG_HIDDEN)) {
         render_panel(&s_p, s_shown, &b[s_shown], now);
+        layout_nav(&s_p, b, live_slot[s_shown]);
         render_clock();
     } else {
+        for (int i = 0; i < BRUSH_SLOTS; i++) {
+            home_brush_t h = { .paired = b[i].assigned, .secs = b[i].has_last_session ? b[i].last_session_s : -1 };
+            h.full = h.secs >= TARGET_S;
+            if (b[i].name[0]) {
+                snprintf(h.name, sizeof h.name, "%s", b[i].name);
+            } else {
+                snprintf(h.name, sizeof h.name, "Brush %d", i + 1);
+            }
+            char ago[16];
+            bool approx = last_session_ago(&b[i], now, ago, sizeof ago);
+            snprintf(h.when, sizeof h.when, "%s%s", approx ? "~" : "", ago);
+            home_set_brush(i, &h);
+        }
         home_update();
     }
     const brush_t *sb = &b[s_shown];
@@ -876,6 +1198,14 @@ void ui_start(void)
     build_panel(scr);
     s_home = home_create(scr);
     lv_obj_add_event_cb(s_home, on_tap, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_t *bb = home_brush_button();
+    lv_obj_add_event_cb(bb, on_touch, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(bb, on_brush_button, LV_EVENT_SHORT_CLICKED, NULL);
+    lv_obj_add_event_cb(home_time_area(), on_time_hold, LV_EVENT_LONG_PRESSED, NULL);
+    for (int i = 0; i < BRUSH_SLOTS; i++) {
+        lv_obj_add_event_cb(home_brush_card(i), on_touch, LV_EVENT_PRESSED, NULL);
+        lv_obj_add_event_cb(home_brush_card(i), on_brush_card, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
+    }
     s_alert = lv_obj_create(scr);
     lv_obj_remove_style_all(s_alert);
     lv_obj_set_size(s_alert, LV_PCT(100), LV_PCT(100));

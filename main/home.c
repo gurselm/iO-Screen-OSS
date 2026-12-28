@@ -5,6 +5,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "net.h"
 #include "wallclock.h"
 #include "weather.h"
 
@@ -18,6 +19,7 @@
 #define COL_STORM lv_color_hex(0x8A96A3)
 #define COL_RAIN lv_color_hex(0x3FA9F5)
 #define COL_TRACK lv_color_hex(0x26303C)
+#define COL_GOOD lv_color_hex(0x3DDC84)
 #define COL_SNOW lv_color_hex(0xFFFFFF)
 #define DEG "\xC2\xB0"
 #define CARDS 3
@@ -26,7 +28,12 @@
 #define GAUGE_START 135     /* degrees, clockwise from the right */
 #define GAUGE_SWEEP 270
 
-static lv_obj_t *s_root, *s_time, *s_date, *s_now_icon, *s_now_temp, *s_rain, *s_city, *s_brushing, *s_hint;
+LV_FONT_DECLARE(font_clock)
+
+static lv_obj_t *s_root, *s_time, *s_date, *s_now_icon, *s_now_temp, *s_rain, *s_city, *s_brushing, *s_hint, *s_brush_btn;
+static lv_obj_t *s_bcard[HOME_BRUSHES], *s_bname[HOME_BRUSHES], *s_bsecs[HOME_BRUSHES], *s_bwhen[HOME_BRUSHES];
+static lv_obj_t *s_time_area;
+static bool s_plain, s_bpaired[HOME_BRUSHES];
 static lv_obj_t *s_gauge, *s_low, *s_high;
 static struct { float low, high, now; bool fahrenheit; int rain; } s_range;   /* rain: %, -1 = unknown */
 static lv_obj_t *s_card[CARDS], *s_card_day[CARDS], *s_card_icon[CARDS], *s_card_temp[CARDS];
@@ -248,6 +255,23 @@ static void on_gauge_draw(lv_event_t *e)
 #undef AT
 }
 
+static void on_brush_draw(lv_event_t *e)
+{
+    lv_layer_t *l = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(lv_event_get_target_obj(e), &a);
+    int x = a.x1, y = a.y1;
+    line(l, x + 13, y + 8, x + 13, y + 32, 6, COL_CLOUD);        /* handle and head */
+    for (int i = 0; i < 4; i++) {
+        line(l, x + 19, y + 8 + i * 3, x + 25, y + 8 + i * 3, 2, COL_RAIN);   /* bristles */
+    }
+}
+
+lv_obj_t *home_brush_button(void)
+{
+    return s_brush_btn;
+}
+
 /* ---- Layout ---------------------------------------------------------- */
 
 static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *f, lv_color_t c)
@@ -269,6 +293,12 @@ lv_obj_t *home_create(lv_obj_t *parent)
     lv_obj_remove_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_EVENT_BUBBLE);
 
+    s_time_area = lv_obj_create(s_root);
+    lv_obj_remove_style_all(s_time_area);
+    lv_obj_set_size(s_time_area, 320, 130);
+    lv_obj_remove_flag(s_time_area, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_time_area, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_HIDDEN);
+
     s_time = label(s_root, &lv_font_montserrat_48, COL_TEXT);
     lv_obj_set_pos(s_time, 14, 4);
     s_date = label(s_root, &lv_font_montserrat_20, COL_DIM);
@@ -289,6 +319,17 @@ lv_obj_t *home_create(lv_obj_t *parent)
     lv_obj_set_style_radius(s_brushing, 8, 0);
     lv_obj_set_style_pad_hor(s_brushing, 10, 0);
     lv_obj_add_flag(s_brushing, LV_OBJ_FLAG_HIDDEN);
+
+    s_brush_btn = lv_obj_create(s_root);
+    lv_obj_remove_style_all(s_brush_btn);
+    lv_obj_set_size(s_brush_btn, 36, 40);
+    lv_obj_set_pos(s_brush_btn, 162, 58);
+    lv_obj_set_style_bg_color(s_brush_btn, COL_CARD, 0);
+    lv_obj_set_style_bg_opa(s_brush_btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_brush_btn, 10, 0);
+    lv_obj_set_ext_click_area(s_brush_btn, 6);
+    lv_obj_remove_flag(s_brush_btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_brush_btn, on_brush_draw, LV_EVENT_DRAW_MAIN_END, NULL);
 
     s_gauge = lv_obj_create(s_root);
     lv_obj_remove_style_all(s_gauge);
@@ -321,6 +362,23 @@ lv_obj_t *home_create(lv_obj_t *parent)
         s_card_temp[i] = label(c, &lv_font_montserrat_20, COL_TEXT);
         lv_obj_align(s_card_temp[i], LV_ALIGN_TOP_MID, 0, 79);
     }
+    for (int i = 0; i < HOME_BRUSHES; i++) {
+        lv_obj_t *c = s_bcard[i] = lv_obj_create(s_root);
+        lv_obj_remove_style_all(c);
+        lv_obj_set_style_bg_color(c, COL_CARD, 0);
+        lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(c, 12, 0);
+        lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
+        s_bname[i] = label(c, &lv_font_montserrat_20, COL_DIM);
+        lv_label_set_long_mode(s_bname[i], LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(s_bname[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(s_bname[i], LV_ALIGN_TOP_MID, 0, 5);
+        s_bsecs[i] = label(c, &lv_font_montserrat_36, COL_TEXT);
+        lv_obj_align(s_bsecs[i], LV_ALIGN_TOP_MID, 0, 31);
+        s_bwhen[i] = label(c, &lv_font_montserrat_14, COL_DIM);
+        lv_obj_align(s_bwhen[i], LV_ALIGN_TOP_MID, 0, 74);
+    }
     s_hint = label(s_root, &lv_font_montserrat_14, COL_DIM);
     lv_label_set_long_mode(s_hint, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(s_hint, 288);
@@ -339,13 +397,92 @@ static void set_text(lv_obj_t *l, const char *t)
 void home_brushing(int secs, lv_color_t c)
 {
     lv_obj_set_flag(s_brushing, LV_OBJ_FLAG_HIDDEN, secs < 0);
-    lv_obj_set_flag(s_city, LV_OBJ_FLAG_HIDDEN, secs >= 0);
+    lv_obj_set_flag(s_plain ? s_date : s_city, LV_OBJ_FLAG_HIDDEN, secs >= 0);
     if (secs >= 0) {
         char t[16];
         snprintf(t, sizeof t, "%d:%02d", secs / 60, secs % 60);
         set_text(s_brushing, t);
         lv_obj_set_style_bg_color(s_brushing, c, 0);
     }
+}
+
+bool home_plain(void)
+{
+    return s_plain;
+}
+
+lv_obj_t *home_time_area(void)
+{
+    return s_time_area;
+}
+
+lv_obj_t *home_brush_card(int i)
+{
+    return s_bcard[i];
+}
+
+void home_set_brush(int i, const home_brush_t *b)
+{
+    s_bpaired[i] = b->paired;
+    char t[16] = "-:--";
+    if (b->secs >= 0) {
+        snprintf(t, sizeof t, "%d:%02d", b->secs / 60, b->secs % 60);
+    }
+    set_text(s_bname[i], b->name);
+    set_text(s_bsecs[i], t);
+    set_text(s_bwhen[i], b->secs < 0 ? "No sessions yet" : b->when[0] ? b->when : "Last session");
+    lv_obj_set_style_text_color(s_bsecs[i], b->secs >= 0 && b->full ? COL_GOOD : COL_TEXT, 0);
+}
+
+/* Places the time and date for one kind of screen, hides what belongs to
+ * the other. */
+static void set_plain(bool plain)
+{
+    s_plain = plain;
+    s_shown_gen = UINT32_MAX;   /* the weather part draws itself again */
+    lv_obj_set_style_text_font(s_time, plain ? &font_clock : &lv_font_montserrat_48, 0);
+    lv_obj_align(s_time, plain ? LV_ALIGN_TOP_MID : LV_ALIGN_TOP_LEFT, plain ? 0 : 14, plain ? 14 : 4);
+    lv_obj_align(s_date, plain ? LV_ALIGN_TOP_MID : LV_ALIGN_TOP_LEFT, plain ? 0 : 16, plain ? 101 : 56);
+    lv_obj_align(s_brushing, plain ? LV_ALIGN_TOP_MID : LV_ALIGN_TOP_LEFT, plain ? 0 : 14, plain ? 101 : 102);
+    lv_obj_set_flag(s_brush_btn, LV_OBJ_FLAG_HIDDEN, plain);
+    lv_obj_set_flag(s_time_area, LV_OBJ_FLAG_HIDDEN, !plain);
+    lv_obj_t *const both[] = { s_date, s_city };
+    for (int i = 0; i < 2; i++) {
+        lv_obj_remove_flag(both[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_t *const texts[] = { s_now_temp, s_rain, s_city, s_low, s_high, s_hint };
+    for (size_t i = 0; i < sizeof texts / sizeof texts[0] && plain; i++) {
+        set_text(texts[i], "");
+    }
+    if (plain) {
+        set_icon(s_now_icon, -1, true);
+        lv_obj_add_flag(s_gauge, LV_OBJ_FLAG_HIDDEN);
+    }
+    for (int i = 0; i < CARDS && plain; i++) {
+        lv_obj_add_flag(s_card[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    for (int i = 0; i < HOME_BRUSHES && !plain; i++) {
+        lv_obj_add_flag(s_bcard[i], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* The paired brushes share the width. */
+static void layout_brush_cards(void)
+{
+    int n = 0, k = 0;
+    for (int i = 0; i < HOME_BRUSHES; i++) {
+        n += s_bpaired[i];
+    }
+    int w = n ? (300 - (n - 1) * 8) / n : 0;
+    for (int i = 0; i < HOME_BRUSHES; i++) {
+        lv_obj_set_flag(s_bcard[i], LV_OBJ_FLAG_HIDDEN, !s_bpaired[i]);
+        if (s_bpaired[i]) {
+            lv_obj_set_size(s_bcard[i], w, 98);
+            lv_obj_set_pos(s_bcard[i], 10 + k++ * (w + 8), 134);
+            lv_obj_set_size(s_bname[i], w - 16, 24);
+        }
+    }
+    set_text(s_hint, n ? "" : "Start brushing to pair a brush.");
 }
 
 /* 0 = Sunday (Sakamoto). */
@@ -365,6 +502,12 @@ void home_update(void)
 {
     char buf[64], a[12], b[12];
     bool approx;
+    weather_place_t place;
+    weather_get_place(&place);
+    bool plain = !net_configured() || !place.enabled;
+    if (plain != s_plain) {
+        set_plain(plain);
+    }
     time_t now = wallclock_now(&approx);
     struct tm tm;
     if (now) {
@@ -375,11 +518,19 @@ void home_update(void)
         char day[16], month[16];
         strftime(day, sizeof day, "%A", &tm);
         strftime(month, sizeof month, "%B", &tm);
-        snprintf(buf, sizeof buf, "%s%s\n%s %d", approx ? "~" : "", day, month, tm.tm_mday);
+        snprintf(buf, sizeof buf, s_plain ? "%s%s, %s %d" : "%s%s\n%s %d", approx ? "~" : "", day, month, tm.tm_mday);
+        if (s_plain && approx && !net_configured()) {   /* after a power loss */
+            snprintf(buf, sizeof buf, "~%.3s, %.3s %d: tap to set", day, month, tm.tm_mday);
+        }
         set_text(s_date, buf);
     } else {
         set_text(s_time, "--:--");
-        set_text(s_date, "Waiting for\nthe time");
+        set_text(s_date, net_configured() ? s_plain ? "Waiting for the time" : "Waiting for\nthe time"
+                                          : "Tap to set the time");
+    }
+    if (s_plain) {
+        layout_brush_cards();
+        return;
     }
 
     weather_t w;
@@ -402,13 +553,10 @@ void home_update(void)
             next = i;
         }
     }
-    weather_place_t place;
-    weather_get_place(&place);
     /* Only what is still to come: this morning's rain doesn't matter tonight. */
     int rain = gen && now ? weather_rain_left(&w, (uint32_t)now) : -1;
     uint32_t key = gen ? gen * 8192 + (uint32_t)(rain + 1) * 64 + (uint32_t)(today + 1) * 8 + (uint32_t)next : 0;
     key ^= (uint32_t)place.name[0] << 24;
-    key ^= place.enabled ? 0x80000000u : 0u;
     if (key == s_shown_gen) {
         return;
     }
@@ -424,7 +572,7 @@ void home_update(void)
         for (int i = 0; i < CARDS; i++) {
             lv_obj_add_flag(s_card[i], LV_OBJ_FLAG_HIDDEN);
         }
-        set_text(s_hint, !place.enabled ? "Weather off. Enable it on the web page." : place.automatic ? "Weather appears when the Box is online."
+        set_text(s_hint, place.automatic ? "Weather appears when the Box is online."
                                          : "Weather appears when the Box is online.\n"
                                            "The place is set on the web page.");
         return;

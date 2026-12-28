@@ -12,7 +12,9 @@ ${CC:-cc} "${flags[@]}" -o "$out/weather" test_weather.c ../main/weather_json.c 
 ${CC:-cc} "${flags[@]}" -o "$out/ota_image" test_ota_image.c ../main/ota_image.c
 ${CC:-cc} "${flags[@]}" -o "$out/form" test_form.c ../main/form.c ../main/weather_json.c -lm
 ${CC:-cc} "${flags[@]}" -o "$out/brightness" test_brightness.c ../main/brightness.c
+${CC:-cc} "${flags[@]}" -o "$out/health" test_health.c
 "$out/auth"
+"$out/health"
 "$out/brightness"
 "$out/form"
 "$out/oralb"

@@ -1,0 +1,76 @@
+# Tests and a build on every change. Nothing here has or needs the signing
+# key: the firmware built is unsigned, and is not kept.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    name: Host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tests/run.sh
+      - name: Python tools
+        run: python3 -m compileall -q tools tests
+      - name: Script of the web page
+        run: |
+          sed -n '/<script>/,/<\/script>/p' main/index.html | sed '1d;$d' > /tmp/page.js
+          test -s /tmp/page.js
+          node --check /tmp/page.js
+
+  screens:
+    name: Screens and touches
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: lvgl/lvgl
+          ref: 85aa60d18b3d5e5588d7b247abf90198f07c8a63  # v9.5.0, as in main/idf_component.yml
+          path: lvgl
+          persist-credentials: false
+      - run: tests/render/run.sh lvgl out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: screens
+          path: out/*.png
+          retention-days: 7
+
+  firmware:
+    name: Firmware build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: espressif/idf:v6.0.1@sha256:efc19fae2f52fc6873630c668da26aa834139a063b5fb73a46ebc0dbd217b587
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        shell: bash
+        run: |
+          git config --global --add safe.directory '*'
+          . "$IDF_PATH/export.sh" > /dev/null
+          idf.py build
+      - name: Components are the pinned ones
+        shell: bash
+        run: git diff --exit-code dependencies.lock

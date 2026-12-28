@@ -1,5 +1,14 @@
 # Validation of public beta
 
+## Second snapshot (firmware 46806d8.1227-1919)
+
+- GitHub Actions run on every change: eight host suites, the real screen code drawn on a PC with simulated touches and a check for overlapping texts, and an unsigned ESP-IDF 6.0.1 build.
+- Installed by OTA on one ESP32-S3-BOX-3. The owner went through the navigation buttons, the question before forgetting a brush, the weather screen and tapping while brushing, and reported that all of it works.
+- Only tested on a PC: the plain clock without Wi-Fi and setting the time on the screen.
+- Not tested on a board: going back to the previous version after a broken update.
+
+## First snapshot (v0.1.0-beta.1)
+
 - Clean build from isolated original tracked source, ESP-IDF 6.0.1 target ESP32-S3: 2,076/2,076 steps passed.
 - Incremental compile of final opt-in privacy changes: 17/17 steps passed; generated unsigned ESP32-S3 application is 2,031,616 bytes (0x1f0000) in a 3,145,728-byte app partition (35% free). No firmware included in export; no signing or flash.
 - Final project host test entry point `tests/run.sh`: seven host suites passed using address and undefined-behavior sanitizers (auth, brightness, form, oral-b decoder, brushes, weather, OTA image). Weather suite adds 12 assertions for opt-in, legacy migration, malformed enable value, and network gating.

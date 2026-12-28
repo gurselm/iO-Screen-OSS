@@ -21,6 +21,7 @@ void app_main(void)
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+    ota_start();
 
     wallclock_init();
     history_init();
@@ -32,6 +33,6 @@ void app_main(void)
     net_start();
     weather_start();
     sound_start();
-    ota_start();
+    ota_started();
     ESP_LOGI("main", "iO Screen running");
 }

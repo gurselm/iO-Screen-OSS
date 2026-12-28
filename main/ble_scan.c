@@ -84,3 +84,8 @@ void ble_scan_start(void)
     ble_hs_cfg.reset_cb = on_reset;
     nimble_port_freertos_init(host_task);
 }
+
+bool ble_scan_active(void)
+{
+    return ble_hs_synced() && ble_gap_disc_active();
+}

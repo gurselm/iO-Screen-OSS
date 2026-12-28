@@ -6,4 +6,6 @@ The C advertisement decoder's packet layout follows the MIT-licensed Home Assist
 
 `dependencies.lock` identifies the 14 Espressif managed packages (Apache License, Version 2.0), LVGL 9.5.0 (MIT, with additional attribution in `COPYRIGHTS.md`), and ESP-IDF 6.0.1. All 15 component top-level license files and available copyright notices have been copied from the exact local resolved package versions. ESP-IDF's own [license file and component notices](https://github.com/espressif/esp-idf/tree/v6.0.1) accompany that separate toolchain. A **binary** distribution would also require auditing all actually linked components, fonts, data/assets and their additional notices; this is source-only and ships no flash image.
 
+`main/font_clock.c` holds the digits of Montserrat Medium, converted from the font file that comes with LVGL. It is licensed under the SIL Open Font License 1.1, included under `third_party/montserrat/`.
+
 Names and trademarks remain the property of their respective owners. This is an independent project, not affiliated with Oral-B, Procter & Gamble or Espressif.

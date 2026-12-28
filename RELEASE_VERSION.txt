@@ -1,2 +1,2 @@
-This public beta source snapshot was tested as ebfa77b.rc1-1227 (ESP-IDF 6.0.1, ESP32-S3-BOX-3).
+The firmware source in this snapshot was tested as 46806d8.1227-1919 (ESP-IDF 6.0.1, ESP32-S3-BOX-3).
 For a matching display label, copy this version string alone into version.txt before configuring/compiling.

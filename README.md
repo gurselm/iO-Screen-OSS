@@ -18,6 +18,12 @@ to the history.
   on the web page. The forecast comes from Open-Meteo (free, no account)
   every 30 minutes. Picking up a brush, or swiping left/right, shows the
   brush panel.
+- **Without Wi-Fi or weather:** Wi-Fi is optional. If none is set, or weather
+  is off, the clock screen is plain: a large clock, the date and each brush's
+  last session; tap a brush to open it. Without Wi-Fi the time is set on the
+  screen: tap the clock while it is unset or after a power loss (`~`), or hold
+  it at any other time. Summer time then has to be changed by hand too, unless
+  the time zone was set once over USB (`tools/box.py time`).
 - **Settings page:** the web page's Settings section sets the weather place,
   °C/°F, brightness and wake on sound (off, low, normal, high), and shows the firmware
   version. Updates are sent from the terminal only.
@@ -28,11 +34,14 @@ to the history.
   works): a live graph shows the last 15 s of loudness and what each level
   needs.
 - **Pairing:** the first two brushes seen *while brushing* are bound to slots
-  1 and 2 and remembered across reboots. Long-press the screen
-  to forget the brush shown.
+  1 and 2 and remembered across reboots. Long-press the
+  brush screen to forget the brush shown; it asks first.
 - **Active brush:** a brush takes over the screen when it starts, and stays
   there when idle. If both run at once, the first keeps the screen until it
-  stops. Swipe left or right to see the other brush's last session.
+  stops. The toothbrush button on the clock
+  screen (or a swipe left or right) shows the last brush used. Under an idle
+  brush are buttons for the other brush, its history, its statistics and the
+  clock; swiping still works too.
 - **Pressure:** pressing too hard shows a warning and a running count, and
   leaves red marks on the ring at those moments (first 2:00). Both stay in the
   last-session summary.
@@ -115,8 +124,12 @@ The Box accepts only images signed with the same key as the version it runs:
 `espsecure generate-signing-key --version 2 --scheme rsa3072 keys/ota_signing_key.pem`.
 It is not in git and is never copied to the build server; keep a copy
 somewhere safe, because without it the Box can only be updated over USB.
-The page password is needed too. A new version that cannot get back on Wi-Fi
-within 3 minutes is undone on the next reset. Set `BOX_HOST=<ip>` in
+The page password is needed too. A new version is on
+trial at first: it is kept once the screen, Bluetooth, Wi-Fi and the web page
+have all worked for 10 seconds (Wi-Fi and the page only if a
+network is set). If that doesn't happen within 3 minutes, or it
+restarts before, the Box goes back to the previous version. `update` waits and
+says which it was. Set `BOX_HOST=<ip>` in
 `tools/local.env` if `io-screen.local` doesn't resolve on your network.
 
 The serial log prints every changed advertisement as raw hex plus the decoded
@@ -129,8 +142,11 @@ no board or ESP-IDF needed:
 tests/run.sh
 ```
 
-`tools/render-screens.sh` draws the real screen code on the build server and saves
-the pictures in `build-screens/`, to check sizes and overlaps without the Box.
+`tests/render/run.sh` draws the real screen code on a PC, plays through the
+touches and checks for overlapping texts, without the Box;
+`tools/render-screens.sh` does it on the build server and saves the pictures in
+`build-screens/`. GitHub runs all of this and an unsigned build on every change
+(`.github/workflows/test.yml`).
 
 Packet layout follows the MIT-licensed [oralb-ble](https://github.com/Bluetooth-Devices/oralb-ble) and [bleparser](https://github.com/Ernst79/bleparser) decoders used by Home Assistant. See [third-party notices](THIRD_PARTY_NOTICES.md).
 

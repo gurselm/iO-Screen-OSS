@@ -86,6 +86,22 @@ void wallclock_set(uint32_t epoch, const char *tz)
     save(tz);
 }
 
+bool wallclock_set_local(const struct tm *local)
+{
+    struct tm t = *local;
+    t.tm_sec = 0;
+    t.tm_isdst = -1;   /* by the time zone, if one was ever set */
+    time_t epoch = mktime(&t);
+    if (epoch <= 0) {
+        return false;
+    }
+    set_system_time((uint32_t)epoch);
+    s_approx = false;
+    s_set = true;
+    save(NULL);
+    return true;
+}
+
 void wallclock_synced(void)
 {
     ESP_LOGI(TAG, "set from the internet: %u", (unsigned)time(NULL));
