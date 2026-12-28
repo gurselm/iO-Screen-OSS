@@ -4,6 +4,10 @@
 
 Live Oral-B iO brushing display for the ESP32-S3-BOX-3, with no phone needed.
 
+**Concept illustration (AI-generated).** Illustrative hardware and screen design; not a photograph or screenshot of the actual device. The real firmware screen renders are shown below.
+
+![AI-generated iO Screen concept illustration](docs/images/io-screen-concept.jpg)
+
 The BOX-3 passively listens for the brushes' Bluetooth advertisements
 (manufacturer ID `0x00DC`). It never connects to them, so the Oral-B app keeps
 working alongside it. The screen shows whichever brush is active: a progress
