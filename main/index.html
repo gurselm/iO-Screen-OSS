@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>iO Screen</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;padding:16px;background:#0b0f14;color:#e8eef5;font:16px/1.4 system-ui,sans-serif}
+main{max-width:900px;margin:auto;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr))}
+header{max-width:900px;margin:0 auto 16px;display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+h1{font-size:20px;margin:0}h2{font-size:18px;margin:0 0 12px}
+section{background:#151b23;border-radius:12px;padding:16px;min-width:0}
+small,.d{color:#9aa7b5}a{color:#6cbcf7}
+dl{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 0 16px}dt{color:#9aa7b5;font-size:13px}dd{margin:0;font-size:20px}
+.bars{display:flex;align-items:flex-end;gap:2px;height:90px;border-bottom:1px solid #26303c}
+.bars i{flex:1;background:#3fa9f5;border-radius:2px 2px 0 0}.bars i.f{background:#3ddc84}
+.x{display:flex;justify-content:space-between;font-size:12px;margin:4px 0 16px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td{padding:5px 0;border-top:1px solid #26303c}
+td+td{text-align:right}.g{color:#3ddc84}.r{color:#ff7a7c}
+#set{max-width:900px;margin:16px auto}#set summary{cursor:pointer;font-size:18px;font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}.row>b{min-width:150px;font-weight:500}
+button,input,select{font:inherit;color:inherit;background:#26303c;border:1px solid #34414f;border-radius:8px;padding:6px 10px}
+button{cursor:pointer}button.on{background:#3fa9f5;border-color:#3fa9f5;color:#0b0f14}
+.light{display:flex;align-items:center;gap:8px;margin-bottom:8px}.light span{min-width:108px}.light .v{min-width:44px;text-align:right}
+.light input{flex:1;min-width:80px;padding:0;accent-color:#3fa9f5}
+#res button{display:block;width:100%;text-align:left;margin-top:4px}#msg{min-height:1.4em}
+</style>
+<header><h1>iO Screen</h1><small id="now"></small></header>
+<main id="m">Loading...</main>
+<p style="max-width:900px;margin:16px auto"><a href="/history.csv" download>Download the full history (CSV)</a></p>
+<details id="set"><summary>Settings</summary><section>
+<div class="row"><b>Weather place</b><span id="place"></span></div>
+<div class="row"><b></b><button id="wxoff">Off</button><button id="auto">Find automatically (IP lookup)</button>
+<input id="q" placeholder="or search a city" size="18"><button id="find">Search</button></div>
+<p>Optional: automatic weather sends your public IP to a location lookup service; choosing a city sends its coordinates to Open-Meteo. City search sends the typed city to Open-Meteo.</p>
+<div class="row"><b></b><div id="res" style="flex:1"></div></div>
+<div class="row"><b>Temperature</b><button data-u="c">&deg;C</button><button data-u="f">&deg;F</button></div>
+<div class="row"><b>Brightness</b><div id="light" style="flex:1;min-width:240px"></div></div>
+<div class="row"><b>Night hours</b><div style="flex:1;min-width:240px;display:flex;align-items:center;gap:8px"><select id="nfrom" aria-label="Night from"></select>to<select id="nto" aria-label="Night to"></select></div></div>
+<div class="row"><b>Wake on sound</b><button data-s="0">Off</button><button data-s="1">Low</button><button data-s="2">Normal</button><button data-s="3">High</button></div>
+<div class="row"><b></b><div style="flex:1;min-width:240px"><canvas id="snd" height="150" style="width:100%;height:150px;display:block"></canvas>
+<p id="sndt" class="d" style="margin:6px 0 0;min-height:2.8em" aria-live="polite">Make a sound near the Box.</p></div></div>
+<div class="row"><b>Firmware</b><span id="ver" class="d"></span></div>
+<p id="msg" class="d"></p></section></details>
+<script>
+const mmss=s=>Math.floor(s/60)+":"+String(Math.round(s)%60).padStart(2,"0");
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e};
+const when=(t,a)=>t?(a?"~":"")+new Date(t*1000).toLocaleString([],{weekday:"short",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}):"Date unknown";
+async function load(){
+  const m=document.getElementById("m");let d;
+  try{d=await(await fetch("/api/stats")).json()}catch(e){m.textContent="The Box is not answering. Retrying...";return}
+  document.getElementById("now").textContent=d.now?when(d.now,d.approx):"Clock not set";
+  m.textContent=d.brushes.length?"":"No brush paired yet.";
+  for(const b of d.brushes){
+    const s=el("section"),dl=el("dl"),n=b.sessions;
+    s.append(el("h2","",b.name+(b.model?" | "+b.model:"")));
+    for(const[k,v]of[["Days brushed, last "+(b.days||30),b.active_days+" of "+b.days],["Sessions per day",b.days?(n/b.days).toFixed(1):"-"],
+      ["Average session",n?mmss(b.total_s/n):"-"],["2 minutes or more",n?Math.round(100*b.full/n)+"%":"-"],
+      ["Sessions",n],["Pressed too hard",b.too_hard+"x"]]){const w=el("div");w.append(el("dt","",k),el("dd","",v));dl.append(w)}
+    const bars=el("div","bars"),top=Math.max(240,...b.day_s);
+    b.day_s.forEach((v,i)=>{const e=el("i",v>=240?"f":"");e.style.height=100*v/top+"%";
+      e.title=(i==29?"Today":29-i+" days ago")+": "+mmss(v);bars.append(e)});
+    const x=el("div","x d");x.append(el("span","","30 days ago"),el("span","","Time per day, green = 4 min or more"),el("span","","Today"));
+    const t=el("table");
+    for(const r of b.recent){const tr=el("tr");tr.append(el("td","",when(r.time,r.approx)),el("td",r.s>=120?"g":"",mmss(r.s)),
+      el("td","r",r.too_hard?"Too hard "+r.too_hard+"x":""));t.append(tr)}
+    s.append(dl,bars,x,t);m.append(s);
+  }
+}
+load();setInterval(load,30000);
+
+const $=id=>document.getElementById(id),msg=t=>$("msg").textContent=t;
+let sens=2;
+const lights=["Day","Evening","Night"].map((n,i)=>{
+  const r=el("label","light"),t=el("span","",n),s=el("input"),v=el("span","v");
+  s.type="range";s.min=2;s.max=100;s.oninput=()=>v.textContent=s.value+"%";
+  s.onchange=()=>settings({["light"+i]:s.value},n+" level saved. The Box shows it for 5 seconds.");
+  r.append(t,s,v);$("light").append(r);return{t,s,v,n}});
+for(const id of["nfrom","nto"]){
+  for(let h=0;h<24;h++){const o=el("option","",new Date(2026,0,1,h).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}));o.value=h;$(id).append(o)}
+  $(id).onchange=()=>settings({[id]:$(id).value})}
+function show(c){
+  lights.forEach((l,i)=>{l.s.value=c.light[i];l.v.textContent=c.light[i]+"%";l.t.textContent=l.n+(c.period==i?" (now)":"")});
+  $("nfrom").value=c.nfrom;$("nto").value=c.nto;
+  sens=c.sens;
+  $("place").textContent=c.weather_enabled===false?"Off":(c.name||(c.known?c.lat+", "+c.lon:"not found yet"))+(c.auto?" (automatic, from the internet address)":"");
+  $("auto").className=c.weather_enabled&&c.auto?"on":""; $("wxoff").className=c.weather_enabled===false?"on":"";
+  document.querySelectorAll("[data-u]").forEach(b=>b.className=b.dataset.u==c.unit?"on":"");
+  document.querySelectorAll("[data-s]").forEach(b=>b.className=(c.sound?String(c.sens):"0")==b.dataset.s?"on":"");
+  $("ver").textContent=c.version}
+async function settings(form,done="Saved."){
+  const r=await fetch("/api/settings",form?{method:"POST",headers:{"X-IO-Screen":"1"},body:new URLSearchParams(form)}:{});
+  if(!r.ok){msg("Not saved: "+await r.text());return}show(await r.json());if(form)msg(done)}
+$("auto").onclick=()=>settings({place:"auto"});
+$("wxoff").onclick=()=>settings({place:"off"});
+document.querySelectorAll("[data-u]").forEach(b=>b.onclick=()=>settings({unit:b.dataset.u}));
+document.querySelectorAll("[data-s]").forEach(b=>b.onclick=()=>settings(b.dataset.s=="0"?{sound:0}:{sound:1,sens:b.dataset.s}));
+async function find(){
+  const q=$("q").value.trim(),res=$("res");if(!q)return;res.textContent="Searching...";
+  try{const d=await(await fetch("https://geocoding-api.open-meteo.com/v1/search?count=8&name="+encodeURIComponent(q))).json();
+    res.textContent=d.results?"":"No place found.";
+    for(const p of d.results||[]){const name=[p.name,p.admin1,p.country].filter(Boolean).join(", "),b=el("button","",name);
+      b.onclick=()=>{res.textContent="";settings({place:"manual",lat:p.latitude.toFixed(4),lon:p.longitude.toFixed(4),name:p.name})};res.append(b)}
+  }catch(e){res.textContent="Search failed (needs internet on this device)."}}
+$("find").onclick=find;$("q").onkeydown=e=>{if(e.key=="Enter")find()};
+
+// Sound meter: 15 s of loudness, one bar per 100 ms, and what each
+// sensitivity needs. Runs only while Settings is open.
+const LOW=-80,HIGH=-10,N=150,names=["Low","Normal","High"];
+let bars=[],seq=null,meter=null,fails=0;
+function draw(){
+  const c=$("snd"),r=devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;if(!w)return;
+  if(c.width!=w*r||c.height!=h*r){c.width=w*r;c.height=h*r}
+  const g=c.getContext("2d"),y=d=>h-h*(Math.min(HIGH,Math.max(LOW,d))-LOW)/(HIGH-LOW);
+  g.setTransform(r,0,0,r,0,0);g.fillStyle="#0b0f14";g.fillRect(0,0,w,h);
+  if(!meter)return;
+  const plot=w-64,bw=plot/N;
+  bars.forEach((b,i)=>{g.fillStyle=b.hit?"#3ddc84":"#3fa9f5";const x=plot-(bars.length-i)*bw;g.fillRect(x,y(b.db),Math.max(1,bw-.5),h-y(b.db))});
+  g.font="13px system-ui,sans-serif";g.textBaseline="middle";
+  let last=h+16;   // labels from the bottom up, kept apart
+  [2,1,0].forEach(i=>{const on=meter.on&&i+1==sens,v=y(meter.need[i]),t=Math.max(9,Math.min(v,last-16));last=t;
+    g.strokeStyle=g.fillStyle=on?"#ffc531":"#7d8a99";g.lineWidth=on?2:1;g.setLineDash(on?[]:[4,4]);
+    g.beginPath();g.moveTo(0,v);g.lineTo(plot,v);g.lineTo(plot+8,t);g.stroke();g.fillText(names[i],plot+12,t)});
+  g.setLineDash([])}
+async function listen(){
+  let wait=1500;
+  if($("set").open&&!document.hidden){
+    try{
+      const r=await fetch("/api/sound");if(!r.ok)throw 0;
+      const m=await r.json();meter=m;fails=0;wait=300;
+      if(!m.on||m.muted){bars=[];seq=null;
+        $("sndt").textContent=m.muted?"The microphones are off: the mute button on the Box is on.":"Off. Choose a level to see the sound."}
+      else{
+        const fresh=seq===null||m.seq<seq?m.db.length:Math.min(m.db.length,m.seq-seq);seq=m.seq;
+        for(const db of fresh?m.db.slice(-fresh):[])bars.push({db,hit:db>m.need[sens-1]});
+        bars=bars.slice(-N);
+        const top=Math.max(...bars.slice(-30).map(b=>b.db)),n=names.filter((_,i)=>top>m.need[i]);
+        $("sndt").textContent=n.length?"Last 3 s: loud enough for "+n.join(", ")+".":"Last 3 s: too quiet to wake the screen."}
+    }catch(e){if(++fails>2)$("sndt").textContent="The Box is not answering. Retrying..."}
+    draw()}
+  setTimeout(listen,wait)}
+$("set").ontoggle=()=>{seq=null;bars=[];draw()};addEventListener("resize",draw);
+settings();listen();
+</script>
+</html>

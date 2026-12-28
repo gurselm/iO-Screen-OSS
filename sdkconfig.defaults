@@ -1,0 +1,61 @@
+# ESP32-S3-BOX-3: 16 MB flash, 16 MB octal PSRAM, 320x240 touch LCD.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_FREERTOS_HZ=1000
+
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+
+# Bluetooth: NimBLE, passive scanning only (legacy advertisements).
+# Wi-Fi shares the radio with it (coexistence is on by default).
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
+CONFIG_BT_NIMBLE_EXT_ADV=n
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+
+# Display (esp-box-3 BSP / esp_lvgl_port)
+CONFIG_BSP_LCD_DRAW_BUF_HEIGHT=20
+CONFIG_BSP_LCD_DRAW_BUF_DOUBLE=y
+CONFIG_ESP_LCD_TOUCH_MAX_BUTTONS=1
+CONFIG_LV_FONT_MONTSERRAT_14=y
+CONFIG_LV_FONT_MONTSERRAT_20=y
+CONFIG_LV_FONT_MONTSERRAT_24=y
+CONFIG_LV_FONT_MONTSERRAT_28=y
+CONFIG_LV_FONT_MONTSERRAT_36=y
+CONFIG_LV_FONT_MONTSERRAT_48=y
+CONFIG_LV_USE_CLIB_STRING=y
+CONFIG_LV_USE_CLIB_SPRINTF=y
+
+# Updates over Wi-Fi (POST /api/update): only images signed with the same
+# key as the running one are accepted. The key, keys/ota_signing_key.pem,
+# stays on this computer (not in git, not sent to the build server);
+# tools/build-on-server.sh signs here. A new version that doesn't get back
+# online is undone on the next reset.
+CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y
+CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y
+CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y
+# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# Weather over HTTPS: TLS buffers in PSRAM.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# ipapi.co and ipwho.is send a chain that ends in a GTS Root R4 cross-signed
+# by GlobalSign Root CA, which the bundle no longer has; this lets the
+# bundle's own GTS Root R4 complete it.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY=y
+
+# Keep internal memory for Wi-Fi, Bluetooth and DMA: it had 13 KB left at
+# worst. LVGL's fixed 64 KB pool sat there; now LVGL uses the normal heap,
+# and anything over 512 bytes goes to PSRAM.
+CONFIG_LV_USE_CLIB_MALLOC=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=512

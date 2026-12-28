@@ -1,0 +1,23 @@
+build/
+build-server/
+managed_components/
+sdkconfig
+sdkconfig.old
+*.log
+tools/local.env
+keys/
+__pycache__/
+version.txt
+build-screens/
+
+# Local configuration, key material and firmware output must not be committed.
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.bin
+*.elf
+*.pcap
+*.pcapng

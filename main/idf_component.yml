@@ -1,0 +1,6 @@
+dependencies:
+  idf: ">=6.0"
+  # Same pins as muse-gadget-sdk's BOX-3 profile, known to build on IDF v6.
+  espressif/esp-box-3: "3.2.0"
+  lvgl/lvgl: "9.5.0"
+  espressif/mdns: "~1.16"
