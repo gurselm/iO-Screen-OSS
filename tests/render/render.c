@@ -34,10 +34,34 @@ void brushes_snapshot(brush_t out[BRUSH_SLOTS]) { memcpy(out, s_b, sizeof s_b); 
 static int s_forgotten = -1;
 void brushes_forget(int slot) { s_forgotten = slot; s_b[slot].assigned = false; }
 void brushes_set_name(int slot, const char *n) { (void)slot; (void)n; }
-int history_recent(const uint8_t a[6], history_rec_t *o, int max) { (void)a; (void)o; (void)max; return 0; }
-void stats_load(const uint8_t a[6], stats_t *o) { (void)a; memset(o, 0, sizeof *o); }
+static int s_samples;   /* made-up sessions, for the README pictures */
+int history_recent(const uint8_t a[6], history_rec_t *o, int max);
+void stats_load(const uint8_t a[6], stats_t *o);
 static bool s_wall_rough;
 uint32_t wallclock_now(bool *approx) { if (approx) *approx = s_wall_rough; return s_wall; }
+int history_recent(const uint8_t a[6], history_rec_t *o, int max)
+{
+    (void)a;
+    int n = LV_MIN(s_samples, max);
+    for (int i = 0; i < n; i++) {   /* evening and morning, newest first */
+        static const int secs[] = { 124, 131, 118, 127, 140, 122, 96, 125 };
+        o[i] = (history_rec_t){ .time = s_wall - 9 * 3600 - i * 43200 - (i * 7 % 5) * 420, .secs = secs[i % 8],
+                                .high_count = i % 5 == 2 ? 2 : 0 };
+    }
+    return n;
+}
+void stats_load(const uint8_t a[6], stats_t *o)
+{
+    (void)a;
+    memset(o, 0, sizeof *o);
+    for (int d = 0; s_samples && d < STATS_DAYS; d++) {
+        int n = d == 11 ? 0 : d % 9 == 4 || d == STATS_DAYS - 1 ? 1 : 2;
+        o->day_s[d] = n * (112 + d * 7 % 23);
+        o->sessions += n, o->active_days += n > 0, o->total_s += o->day_s[d];
+        o->full += o->day_s[d] >= n * 120 ? n : 0;
+    }
+    if (s_samples) o->days = STATS_DAYS, o->high_count = 9;
+}
 bool wallclock_set_local(const struct tm *l) { struct tm t = *l; t.tm_isdst = -1; s_wall = (uint32_t)mktime(&t); s_wall_rough = false; return true; }
 bool net_connected(char *ip, size_t n) { if (ip) snprintf(ip, n, "192.0.2.10"); return true; }
 bool net_configured(void) { return s_wifi; }
@@ -91,12 +115,13 @@ static void shot(const char *name)
     /* Labels that touch each other or leave the panel. */
     bool panel = lv_obj_has_flag(s_home, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *l[32];
-    int n = labels(panel ? s_p.panel : s_home, l, 0);
+    int n = labels(s_hist ? s_hist : panel ? s_p.panel : s_home, l, 0);
     {
         lv_area_t p = { 2, 2, 317, 237 }, a, b;
         for (int i = 0; i < n; i++) {
             lv_obj_get_coords(l[i], &a);
-            if (a.x1 < p.x1 || a.x2 > p.x2 || a.y2 > p.y2) printf("%s: \"%s\" leaves the panel\n", name, lv_label_get_text(l[i])), s_failed = true;
+            if (a.x1 < p.x1 || a.x2 > p.x2 || (a.y2 > p.y2 && !s_hist))   /* the history scrolls */
+                printf("%s: \"%s\" leaves the panel\n", name, lv_label_get_text(l[i])), s_failed = true;
             for (int k = i + 1; k < n; k++) {
                 lv_obj_get_coords(l[k], &b);
                 if (a.x1 <= b.x2 && b.x1 <= a.x2 && a.y1 <= b.y2 && b.y1 <= a.y2)
@@ -421,13 +446,64 @@ static void test_navigation(void)
     puts(s_failed ? "navigation: FAILED" : "navigation: all as expected");
 }
 
-int main(void)
+/* Pictures for the README, with made-up names and sessions. */
+static void readme_pictures(void)
 {
+    s_indev = lv_indev_create();
+    lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(s_indev, read_finger);
+    s_samples = 30;
+    s_temp = 11, s_low_t = 4, s_high_t = 15, s_rain_pct = 35;
+    for (int i = 0; i < 2; i++) {
+        s_b[i] = (brush_t){ .assigned = true, .heard = true, .has_model = true, .model_id = 53, .has_last_session = true };
+        s_b[i].adv.is_io = true, s_b[i].adv.model_id = 53, s_b[i].adv.state = ORALB_STATE_SLEEPING;
+        s_b[i].last_session_s = i ? 131 : 124;
+        s_b[i].last_session_time = s_wall - (i ? 10 : 9) * 3600;
+    }
+    strcpy(s_b[0].name, "Alex");
+    strcpy(s_b[1].name, "Sam");
+    touch(160, 40, 60);
+    shot("readme-clock");
+    touch_obj(home_brush_button(), 60);
+    shot("readme-brush");
+    touch_obj(s_p.nav[1], 60);
+    check("history for the README", s_hist);
+    shot("readme-history");
+    touch(200, 150, 60);
+    touch_obj(s_p.nav[2], 60);
+    check("statistics for the README", s_hist);
+    shot("readme-statistics");
+    touch(300, 18, 60);
+    s_wifi = false;
+    touch_obj(s_p.nav[3], 60);
+    shot("readme-plain-clock");
+    s_wifi = true, s_gen++;
+    s_b[0].running = true, s_b[0].session_s = 83;
+    s_b[0].adv.state = ORALB_STATE_RUNNING, s_b[0].adv.sector_raw = 2;
+    pass(1);
+    shot("readme-brushing");
+    s_b[0].session_s = 97, s_b[0].adv.sector_raw = 3;
+    s_b[0].high_pressure_count = 2, s_b[0].high_map.w[1] = 0x70, s_b[0].adv.pressure_raw = 0x80;
+    pass(1);
+    shot("readme-too-hard");
+    s_b[0].adv.pressure_raw = 0;
+    tap(), pass(1);
+    shot("readme-clock-brushing");
+    puts(s_failed ? "README pictures: FAILED" : "README pictures: as expected");
+}
+
+int main(int argc, char **argv)
+{
+    (void)argv;
     setvbuf(stdout, NULL, _IOLBF, 0);   /* what failed is shown even if it gets stuck */
     setenv("TZ", "PST8PDT,M3.2.0,M11.1.0", 1);
     tzset();
     s_wall = 1797990000;                 /* Tue Dec 22 2026, 17:40 */
     ui_start();
+    if (argc > 1) {
+        readme_pictures();
+        return s_failed;
+    }
     shot("clock");
     s_gen++, s_temp = 28, s_low_t = 19, s_high_t = 31, s_rain_pct = 65;
     shot("clock-warm");

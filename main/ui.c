@@ -458,7 +458,7 @@ static void open_stats(int slot)
     fmt_mmss(v, sizeof v, n ? (s.total_s + n / 2) / n : 0);
     stat_cell(3, "Average", v);
     snprintf(v, sizeof v, "%d%%", n ? (100 * s.full + n / 2) / n : 0);
-    stat_cell(4, "2 min or more", v);
+    stat_cell(4, "2+ min", v);
     snprintf(v, sizeof v, "%ux", (unsigned)s.high_count);
     stat_cell(5, "Too hard", v);
 

@@ -43,6 +43,6 @@ cross.
 
 - [ ] Expand the tested toothbrush model/firmware and ESP32-S3-BOX-3 compatibility matrix; clearly distinguish verified hardware from untested devices.
 - [ ] Verify fresh-install privacy defaults for weather and microphone wake on spare hardware, and verify settings/history survive reboot and OTA across existing-device migration. Document manual weather city search vs explicit automatic IP lookup and offline operation.
-- [ ] Add anonymized real-screen screenshots or a short demo and a concise interaction guide after navigation work; no personal oral-care logs, MAC addresses, network names or location details in public assets.
+- [ ] (Pictures drawn from sample data are in the README; the guide is open.) Add anonymized real-screen screenshots or a short demo and a concise interaction guide after navigation work; no personal oral-care logs, MAC addresses, network names or location details in public assets.
 - [x] Add reproducible CI for the seven existing host test suites, navigation tests and pinned ESP-IDF 6.0.1 build. (Done 2026-12-27 in `.github/workflows/test.yml`; the license audit stays open.) Audit component/license notices before any binary distribution; keep source-only releases until a safe per-device signing and recovery workflow is documented.
 - [ ] Review public beta feedback and triage regressions. Keep private development history and local configuration separate from the public source repository. Do not ship live keys, signed personal firmware or settings.

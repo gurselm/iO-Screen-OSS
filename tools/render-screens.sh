@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs tests/render/run.sh on the build server and brings the pictures to
 # build-screens/ here. Needs a firmware build there first (for LVGL).
+# The README's pictures are the readme-*.png ones, copied to docs/screens/.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 [ ! -f "$HERE/tools/local.env" ] || . "$HERE/tools/local.env"

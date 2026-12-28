@@ -11,6 +11,14 @@ ring to 2:00, a timer, quadrant segments, the mode, and a red warning when you
 press too hard. When a session ends, the result stays on screen and is saved
 to the history.
 
+| | | |
+|:-:|:-:|:-:|
+| ![Clock and weather](docs/screens/clock.png)<br>Clock and weather | ![Brushing](docs/screens/brushing.png)<br>Brushing | ![Pressing too hard](docs/screens/too-hard.png)<br>Pressing too hard |
+| ![Clock while brushing](docs/screens/clock-brushing.png)<br>Tap while brushing | ![Last session](docs/screens/brush.png)<br>Last session | ![History](docs/screens/history.png)<br>History |
+| ![Statistics](docs/screens/statistics.png)<br>30 days | ![Plain clock](docs/screens/plain-clock.png)<br>Without Wi-Fi or weather | |
+
+<sub>Drawn on a PC by the Box's own screen code, with made-up names, sessions and weather.</sub>
+
 - **Clock screen:** while no brush is in use the Box is a small clock: time,
   date, today's weather with the day's range as an arc
   (the thin inner arc is the chance of rain for the rest of the day), and the next 3 days. Weather starts off on fresh installations. Enable it explicitly in Settings. The place is found from the

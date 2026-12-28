@@ -32,7 +32,7 @@ gcc -O1 -g -Wall -Wno-format-truncation $D -Itests/render/stubs -Itests/stubs -I
 cd "$OUT"
 rm -f ./*.ppm ./*.png
 rc=0
-timeout 60 ./render || rc=$?   # a failed check inside LVGL loops forever
+timeout 60 ./render && timeout 60 ./render readme || rc=$?   # a failed check inside LVGL loops forever
 [ $rc != 124 ] || echo "FAIL: stopped after 60 s without finishing"
 python3 "$ROOT/tests/render/to_png.py" .
 exit $rc

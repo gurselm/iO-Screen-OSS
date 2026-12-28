@@ -1,2 +1,3 @@
 The firmware source in this snapshot was tested as 46806d8.1227-1919 (ESP-IDF 6.0.1, ESP32-S3-BOX-3).
+Since then only one label on the statistics screen was shortened.
 For a matching display label, copy this version string alone into version.txt before configuring/compiling.
