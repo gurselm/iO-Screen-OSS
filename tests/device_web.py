@@ -103,7 +103,7 @@ def with_password():
     check("page opens and can't be framed", s == 200 and "frame-ancestors 'none'" in h.get("Content-Security-Policy", ""))
     refused("settings from another site", "/api/settings", "unit=f&sound=0", auth, 403)
     refused("update from another site", "/api/update", b"x" * 100, auth, 403)
-    for body in ("name=%4", "place=manual&lat=nan&lon=1", "place=manual&lat=1%0d%0aX:1&lon=1", "sens=9", "light0=101", "light1=0", "nfrom=24",
+    for body in ("name=%4", "place=manual&lat=nan&lon=1", "place=manual&lat=1%0d%0aX:1&lon=1", "sens=9", "light0=101", "light1=0", "nfrom=24", "clock0=2", "clock1=", "clock0=-1",
                  "unit=cc", "nothing=1", "a" * 1000):
         refused(f"bad settings {body[:34]}", "/api/settings", body, own, 400)
 

@@ -24,9 +24,13 @@ to the history.
 <sub>Drawn on a PC by the Box's own screen code, with made-up names, sessions and weather.</sub>
 
 - **Clock screen:** while no brush is in use the Box is a small clock: time,
-  date, today's weather with the day's range as an arc
-  (the thin inner arc is the chance of rain for the rest of the day), and the next 3 days. Weather starts off on fresh installations. Enable it explicitly in Settings. The place is found from the
-  home's internet address (ipapi.co, or ipwho.is), or chosen under Settings
+  date, today's weather with the day's range as an arc (the thin inner arc is
+  the chance of rain for the rest of the day), and the next 3 days. Below it,
+  each brush shows the time since its last session; tap it to open that brush.
+  To take a brush off, hold its button while nobody is brushing; "Pin to clock" on that brush's own
+  screen brings it back. Settings on the web page can do both too. A brush in
+  use always shows. Weather starts off on fresh installations. Enable it
+  explicitly in Settings. The place is found from the home's internet address (ipapi.co, or ipwho.is), or chosen under Settings
   on the web page. The forecast comes from Open-Meteo (free, no account)
   every 30 minutes. Picking up a brush, or swiping left/right, shows the
   brush panel.
@@ -37,7 +41,7 @@ to the history.
   it at any other time. Summer time then has to be changed by hand too, unless
   the time zone was set once over USB (`tools/box.py time`).
 - **Settings page:** the web page's Settings section sets the weather place,
-  °C/°F, brightness and wake on sound (off, low, normal, high), and shows the firmware
+  °C/°F, brightness, which brushes the clock screen shows and wake on sound (off, low, normal, high), and shows the firmware
   version. Updates are sent from the terminal only.
 - **Wakes on sound:** a sound clearly louder than the room's background
   turns the screen on for 1 minute when enabled in Settings (off by default). The microphones are only measured for
@@ -50,8 +54,8 @@ to the history.
   brush screen to forget the brush shown; it asks first.
 - **Active brush:** a brush takes over the screen when it starts, and stays
   there when idle. If both run at once, the first keeps the screen until it
-  stops. The toothbrush button on the clock
-  screen (or a swipe left or right) shows the last brush used. Under an idle
+  stops. On the clock screen each brush has its own button; a swipe left or
+  right shows the last brush used. Under an idle
   brush are buttons for the other brush, its history, its statistics and the
   clock; swiping still works too.
 - **Pressure:** pressing too hard shows a warning and a running count, and
@@ -78,9 +82,9 @@ to the history.
   come back if it is forgotten and paired again, in any order.
 - **Backlight:** turns on when a brush starts, stays on 2 min after, and turns
   on for 30 s on touch and 1 min on sound. While brushing, a tap switches
-  between the brush and the clock screen, which then shows the time brushed;
-  otherwise a tap on a lit screen turns it
-  off, and sound then leaves it off for 15 s. Brightness has three
+  between the brush and the clock screen, where each brush in use shows its
+  time (blue, green from 2:00, red when pressing too hard);
+  otherwise a tap on a lit screen turns it off, and sound then leaves it off for 15 s. Brightness has three
   levels, set on the settings page: day, evening (after sunset) and night
   (between two hours you choose; 22:00 to 7:00 at first). Settings are at the top of `main/ui.c`.
 - **Not available without the app's private protocol:** 3D zone tracking,
@@ -96,11 +100,17 @@ idf.py build
 ```
 
 The build is unsigned. Before a first USB installation, sign it with **your own**
-RSA-3072 OTA signing key as described below. Never publish your private key. Keep
-an existing key for boards already installed with it; do not regenerate it.
+RSA-3072 OTA signing key. Make the key once, and never publish it. Keep an
+existing key for boards already installed with it; do not make a new one.
 
 ```sh
-# Sign with an existing personal key; this replaces only the local build artifact.
+# Only once, if you have no key yet:
+mkdir -p keys
+espsecure generate-signing-key --version 2 --scheme rsa3072 keys/ota_signing_key.pem
+```
+
+```sh
+# Sign; this replaces only the local build artifact.
 python -m espsecure sign-data --version 2 --keyfile keys/ota_signing_key.pem \
   --output build/io_screen.bin.signed build/io_screen.bin
 mv build/io_screen.bin.signed build/io_screen.bin
@@ -132,9 +142,7 @@ touched. `tests/device_web.py` tries wrong files, unsigned firmware and other
 bad requests against the real Box (it asks for the page password).
 
 The Box accepts only images signed with the same key as the version it runs:
-`keys/ota_signing_key.pem`, made once with
-`espsecure generate-signing-key --version 2 --scheme rsa3072 keys/ota_signing_key.pem`.
-It is not in git and is never copied to the build server; keep a copy
+`keys/ota_signing_key.pem`, made once as shown above. It is not in git and is never copied to the build server; keep a copy
 somewhere safe, because without it the Box can only be updated over USB.
 The page password is needed too. A new version is on
 trial at first: it is kept once the screen, Bluetooth, Wi-Fi and the web page

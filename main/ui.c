@@ -47,7 +47,6 @@
 #define AWAKE_AFTER_SOUND_S 60
 #define IN_USE_S 10             /* a pause this short still counts as brushing */
 #define QUIET_AFTER_OFF_S 15    /* sound doesn't relight a screen just turned off */
-#define STALE_S 15              /* no advert for this long = out of range */
 #define PANEL_W 316
 #define NAV 4                   /* buttons under an idle brush */
 #define RING_W 14
@@ -66,7 +65,7 @@ static const char *TAG = "ui";
 typedef struct {
     lv_obj_t *panel, *title, *clock, *date, *arc, *time, *state, *mode, *warn;
     lv_obj_t *seg[MAX_SECTORS];
-    lv_obj_t *nav[NAV];
+    lv_obj_t *nav[NAV], *pin;
 } panel_t;
 
 static panel_t s_p;
@@ -77,7 +76,7 @@ static bool s_backlight_on;
 static lv_obj_t *s_home;        /* clock screen, over the brush panel */
 static int64_t s_brush_until_us;  /* show the brush panel until then */
 static int64_t s_quiet_until_us;
-static int64_t s_ran_us;        /* a brush was last seen running */
+static int64_t s_ran_us[BRUSH_SLOTS];   /* the brush was last seen running */
 static bool s_want_clock;       /* clock screen chosen while brushing */
 static lv_obj_t *s_alert;       /* red frame: too hard, on the clock screen */
 
@@ -106,6 +105,7 @@ static void fmt_mmss(char *buf, size_t n, unsigned s)
 static lv_obj_t *s_edit;        /* overlay: renaming, forgetting, setting the time */
 static lv_obj_t *s_edit_ta;
 static int s_edit_slot = -1;
+static int s_hide_slot = -1;    /* asked about: taking it off the clock screen */
 static bool s_press_was_dark;   /* this press only woke the screen */
 
 static void on_touch(lv_event_t *e)
@@ -123,6 +123,7 @@ static void close_editor(void)
         s_edit_ta = NULL;
     }
     s_edit_slot = -1;
+    s_hide_slot = -1;
 }
 
 static void on_keyboard(lv_event_t *e)
@@ -185,39 +186,63 @@ static void on_keep(lv_event_t *e)
     close_editor();
 }
 
-/* A long press only asks; the brush goes when the button is tapped. */
-static void ask_forget(int slot)
+/* A question about a brush; "Keep" or a minute without a touch changes nothing. */
+static bool ask(int slot, const char *question, const char *why_text, const char *yes_text, lv_color_t c, lv_event_cb_t cb)
 {
     brush_t b[BRUSH_SLOTS];
     brushes_snapshot(b);
     if (s_edit || !b[slot].assigned) {
-        return;
+        return false;
     }
-    open_dialog(slot);
-    char name[BRUSH_NAME_MAX + 1];
-    snprintf(name, sizeof name, "%s", b[slot].name);
+    open_dialog(-1);
     lv_obj_t *q = lv_label_create(s_edit);
     lv_obj_set_style_text_font(q, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(q, COL_TEXT, 0);
     lv_obj_set_style_text_align(q, LV_TEXT_ALIGN_CENTER, 0);
-    if (name[0]) {
-        lv_label_set_text_fmt(q, "Forget this brush?\n%s", name);
+    if (b[slot].name[0]) {
+        lv_label_set_text_fmt(q, "%s\n%s", question, b[slot].name);
     } else {
-        lv_label_set_text_fmt(q, "Forget this brush?\nBrush %d", slot + 1);
+        lv_label_set_text_fmt(q, "%s\nBrush %d", question, slot + 1);
     }
     lv_obj_align(q, LV_ALIGN_TOP_MID, 0, 28);
     lv_obj_t *why = lv_label_create(s_edit);
     lv_obj_set_style_text_font(why, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(why, COL_DIM, 0);
     lv_obj_set_style_text_align(why, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text(why, "Its name and history are kept.\nBrush with it to pair it again.");
+    lv_label_set_text(why, why_text);
     lv_obj_align(why, LV_ALIGN_TOP_MID, 0, 94);
     lv_obj_t *no = button(s_edit, "Keep", &lv_font_montserrat_20, COL_TRACK, on_keep);
     lv_obj_set_size(no, 140, 56);
     lv_obj_align(no, LV_ALIGN_BOTTOM_LEFT, 14, -20);
-    lv_obj_t *yes = button(s_edit, "Forget", &lv_font_montserrat_20, COL_HIGH, on_forget);
+    lv_obj_t *yes = button(s_edit, yes_text, &lv_font_montserrat_20, c, cb);
     lv_obj_set_size(yes, 140, 56);
     lv_obj_align(yes, LV_ALIGN_BOTTOM_RIGHT, -14, -20);
+    return true;
+}
+
+/* A long press only asks; the brush goes when the button is tapped. */
+static void ask_forget(int slot)
+{
+    if (ask(slot, "Forget this brush?", "Its name and history are kept.\nBrush with it to pair it again.",
+            "Forget", COL_HIGH, on_forget)) {
+        s_edit_slot = slot;   /* the brush screen stays behind it */
+    }
+}
+
+static void on_hide(lv_event_t *e)
+{
+    (void)e;
+    if (s_edit && !s_press_was_dark) {
+        brushes_set_clock(s_hide_slot, false);
+        close_editor();
+    }
+}
+
+static void ask_hide(int slot)
+{
+    if (ask(slot, "Take off the clock screen?", "It still shows while brushing.\nBring it back with \"Pin to clock\"\non its own screen.", "Take off", COL_TRACK, on_hide)) {
+        s_hide_slot = slot;
+    }
 }
 
 static void open_editor(int slot)
@@ -539,9 +564,19 @@ static void open_history(int slot)
 
 /* ---- Panel touch ---------------------------------------------------- */
 
+static bool slot_in_use(int i, int64_t now)
+{
+    return s_ran_us[i] && now - s_ran_us[i] < (int64_t)IN_USE_S * 1000000;
+}
+
 static bool in_use(int64_t now)
 {
-    return s_ran_us && now - s_ran_us < (int64_t)IN_USE_S * 1000000;
+    for (int i = 0; i < BRUSH_SLOTS; i++) {
+        if (slot_in_use(i, now)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* The time was never set, or is only roughly right after a power loss. */
@@ -618,6 +653,26 @@ static void on_brush_card(lv_event_t *e)
     if (!s_press_was_dark) {
         show_brush((int)(intptr_t)lv_event_get_user_data(e));
     }
+}
+
+/* Holding it: off the clock screen. Not while brushing, which closes the question. */
+static void on_brush_hold(lv_event_t *e)
+{
+    if (!s_press_was_dark && !in_use(esp_timer_get_time())) {
+        ask_hide((int)(intptr_t)lv_event_get_user_data(e));
+    }
+}
+
+/* Back on the clock screen, which then shows it. */
+static void on_pin(lv_event_t *e)
+{
+    (void)e;
+    if (s_press_was_dark || s_edit) {
+        return;
+    }
+    brushes_set_clock(s_shown, true);
+    s_brush_until_us = 0;
+    s_want_clock = true;
 }
 
 static void on_nav(lv_event_t *e)
@@ -818,6 +873,10 @@ static void build_panel(lv_obj_t *scr)
         p->nav[i] = button(p->panel, names[i], &lv_font_montserrat_14, COL_TRACK, on_nav);
         lv_obj_set_ext_click_area(p->nav[i], 3);
     }
+    p->pin = button(p->panel, "Pin to clock", &lv_font_montserrat_14, COL_TRACK, on_pin);
+    lv_obj_set_size(p->pin, 126, 26);
+    lv_obj_set_pos(p->pin, 178, 170);
+    lv_obj_set_ext_click_area(p->pin, 3);
 }
 
 static void layout_segments(panel_t *p, int count, int current, int done_upto, lv_color_t active)
@@ -909,15 +968,15 @@ static void render_panel(panel_t *p, int i, const brush_t *b, int64_t now)
     }
     lv_label_set_text(p->title, buf);
 
-    bool stale = !b->heard || now - b->last_heard_us > (int64_t)STALE_S * 1000000;
-    bool high = b->running && !stale && oralb_pressure(a->pressure_raw) == ORALB_PRESSURE_HIGH;
+    bool stale = !b->heard || now - b->last_heard_us >= BRUSH_SILENT_S * 1000000LL;
+    bool high = brush_high(b, now);
     int count = oralb_sector_count(a);
     if (count > MAX_SECTORS) {
         count = MAX_SECTORS;
     }
 
     if (b->running && !stale) {
-        unsigned secs = b->session_s;
+        unsigned secs = brush_shown_s(b, now);
         fmt_mmss(t, sizeof t, secs);
         lv_label_set_text(p->time, t);
         lv_label_set_text(p->state, high ? "Ease off" : "Brushing");
@@ -995,6 +1054,7 @@ static void layout_nav(panel_t *p, const brush_t *b, bool brushing)
         paired += b[i].assigned;
     }
     bool here = b[s_shown].assigned;
+    lv_obj_set_flag(p->pin, LV_OBJ_FLAG_HIDDEN, brushing || !here || !b[s_shown].clock_hidden);
     const bool show[NAV] = { paired > (here ? 1 : 0), here, here, true };
     int n = 0, k = 0;
     for (int i = 0; i < NAV; i++) {
@@ -1041,7 +1101,7 @@ static void render_clock(void)
 /* Picked up or in use: not on the charger, not asleep. */
 static bool brush_awake(const brush_t *b, int64_t now)
 {
-    if (!b->assigned || !b->heard || now - b->last_heard_us >= (int64_t)STALE_S * 1000000) {
+    if (!b->assigned || !b->heard || now - b->last_heard_us >= BRUSH_SILENT_S * 1000000LL) {
         return false;
     }
     switch (b->adv.state) {
@@ -1102,6 +1162,28 @@ static void choose_screen(const brush_t *b, int64_t now)
     }
 }
 
+/* What the clock screen shows of a brush. */
+static void set_home_brush(int i, const brush_t *b, int64_t now)
+{
+    home_brush_t h = { .paired = b->assigned, .hidden = b->clock_hidden,
+                       .secs = b->has_last_session ? b->last_session_s : -1, .brushing = -1 };
+    h.full = h.secs >= TARGET_S;
+    if (b->name[0]) {
+        snprintf(h.name, sizeof h.name, "%s", b->name);
+    } else {
+        snprintf(h.name, sizeof h.name, "Brush %d", i + 1);
+    }
+    char ago[16];
+    bool approx = last_session_ago(b, now, ago, sizeof ago);
+    snprintf(h.when, sizeof h.when, "%s%s", approx && ago[0] ? "~" : "", ago);
+    if (b->assigned && slot_in_use(i, now)) {
+        /* Same colours as the ring: blue, green from 2:00, red when too hard. */
+        h.brushing = (int)brush_shown_s(b, now);
+        h.color = brush_high(b, now) ? COL_HIGH : h.brushing >= TARGET_S ? COL_DONE : COL_RUN;
+    }
+    home_set_brush(i, &h);
+}
+
 static volatile uint32_t s_beats;
 
 uint32_t ui_beats(void)
@@ -1116,16 +1198,20 @@ static void tick(lv_timer_t *t)
     brush_t b[BRUSH_SLOTS];
     brushes_snapshot(b);
     int64_t now = esp_timer_get_time();
-    bool live_slot[BRUSH_SLOTS];
+    bool live_slot[BRUSH_SLOTS], high = false;
     for (int i = 0; i < BRUSH_SLOTS; i++) {
-        bool live = b[i].running && now - b[i].last_heard_us < (int64_t)STALE_S * 1000000;
+        bool live = brush_live(&b[i], now);
         if (live) {
             wake(AWAKE_AFTER_BRUSH_S);
             close_history();
+            if (s_hide_slot >= 0) {
+                close_editor();   /* brushing matters more than the question */
+            }
             s_brush_until_us = now + (int64_t)AWAKE_AFTER_BRUSH_S * 1000000;
-            s_ran_us = now;
+            s_ran_us[i] = now;
         }
         live_slot[i] = live;
+        high |= brush_high(&b[i], now);
     }
     if (!live_slot[s_shown]) {
         for (int i = 0; i < BRUSH_SLOTS; i++) {
@@ -1142,26 +1228,11 @@ static void tick(lv_timer_t *t)
         render_clock();
     } else {
         for (int i = 0; i < BRUSH_SLOTS; i++) {
-            home_brush_t h = { .paired = b[i].assigned, .secs = b[i].has_last_session ? b[i].last_session_s : -1 };
-            h.full = h.secs >= TARGET_S;
-            if (b[i].name[0]) {
-                snprintf(h.name, sizeof h.name, "%s", b[i].name);
-            } else {
-                snprintf(h.name, sizeof h.name, "Brush %d", i + 1);
-            }
-            char ago[16];
-            bool approx = last_session_ago(&b[i], now, ago, sizeof ago);
-            snprintf(h.when, sizeof h.when, "%s%s", approx ? "~" : "", ago);
-            home_set_brush(i, &h);
+            set_home_brush(i, &b[i], now);
         }
         home_update();
     }
-    const brush_t *sb = &b[s_shown];
-    bool high = live_slot[s_shown] && oralb_pressure(b[s_shown].adv.pressure_raw) == ORALB_PRESSURE_HIGH;
     lv_obj_set_flag(s_alert, LV_OBJ_FLAG_HIDDEN, !high || lv_obj_has_flag(s_home, LV_OBJ_FLAG_HIDDEN));
-    /* Same colours as the ring: blue, green from 2:00, red when too hard. */
-    home_brushing(in_use(now) ? sb->session_s : -1,
-                  high ? COL_HIGH : sb->session_s >= TARGET_S ? COL_DONE : COL_RUN);
     if (s_edit) {
         if (lv_display_get_inactive_time(NULL) > 60000) {
             close_editor();          /* abandoned: cancel without saving */
@@ -1205,6 +1276,7 @@ void ui_start(void)
     for (int i = 0; i < BRUSH_SLOTS; i++) {
         lv_obj_add_event_cb(home_brush_card(i), on_touch, LV_EVENT_PRESSED, NULL);
         lv_obj_add_event_cb(home_brush_card(i), on_brush_card, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_add_event_cb(home_brush_card(i), on_brush_hold, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
     }
     s_alert = lv_obj_create(scr);
     lv_obj_remove_style_all(s_alert);

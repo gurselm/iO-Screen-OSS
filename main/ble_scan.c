@@ -3,6 +3,7 @@
 
 #include "brushes.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
@@ -11,6 +12,7 @@
 
 static const char *TAG = "ble";
 static uint8_t s_own_addr_type;
+static volatile bool s_ready;   /* the Bluetooth host is up */
 
 static void start_scan(void);
 
@@ -62,11 +64,13 @@ static void on_sync(void)
 {
     ble_hs_util_ensure_addr(0);
     ble_hs_id_infer_auto(0, &s_own_addr_type);
+    s_ready = true;
     start_scan();
 }
 
 static void on_reset(int reason)
 {
+    s_ready = false;
     ESP_LOGW(TAG, "host reset, reason %d", reason);
 }
 
@@ -83,6 +87,20 @@ void ble_scan_start(void)
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.reset_cb = on_reset;
     nimble_port_freertos_init(host_task);
+}
+
+void ble_scan_poll(void)
+{
+    static int64_t next;
+    int64_t now = esp_timer_get_time();
+    if (now < next) {
+        return;
+    }
+    next = now + 5 * 1000000;
+    if (s_ready && !ble_scan_active()) {
+        ESP_LOGW(TAG, "not scanning; starting again");
+        start_scan();
+    }
 }
 
 bool ble_scan_active(void)

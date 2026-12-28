@@ -23,7 +23,7 @@ button,input,select{font:inherit;color:inherit;background:#26303c;border:1px sol
 button{cursor:pointer}button.on{background:#3fa9f5;border-color:#3fa9f5;color:#0b0f14}
 .light{display:flex;align-items:center;gap:8px;margin-bottom:8px}.light span{min-width:108px}.light .v{min-width:44px;text-align:right}
 .light input{flex:1;min-width:80px;padding:0;accent-color:#3fa9f5}
-#res button{display:block;width:100%;text-align:left;margin-top:4px}#msg{min-height:1.4em}
+#clk{display:flex;flex-wrap:wrap;gap:8px}#res button{display:block;width:100%;text-align:left;margin-top:4px}#msg{min-height:1.4em}
 </style>
 <header><h1>iO Screen</h1><small id="now"></small></header>
 <main id="m">Loading...</main>
@@ -37,6 +37,8 @@ button{cursor:pointer}button.on{background:#3fa9f5;border-color:#3fa9f5;color:#0
 <div class="row"><b>Temperature</b><button data-u="c">&deg;C</button><button data-u="f">&deg;F</button></div>
 <div class="row"><b>Brightness</b><div id="light" style="flex:1;min-width:240px"></div></div>
 <div class="row"><b>Night hours</b><div style="flex:1;min-width:240px;display:flex;align-items:center;gap:8px"><select id="nfrom" aria-label="Night from"></select>to<select id="nto" aria-label="Night to"></select></div></div>
+<div class="row"><b>On the clock screen</b><span id="clk"></span></div>
+<div class="row"><b></b><span class="d" style="flex:1;min-width:240px">Time since the last session. A brush in use always shows. On the Box: hold its button to take it off, "Pin to clock" on its own screen to bring it back.</span></div>
 <div class="row"><b>Wake on sound</b><button data-s="0">Off</button><button data-s="1">Low</button><button data-s="2">Normal</button><button data-s="3">High</button></div>
 <div class="row"><b></b><div style="flex:1;min-width:240px"><canvas id="snd" height="150" style="width:100%;height:150px;display:block"></canvas>
 <p id="sndt" class="d" style="margin:6px 0 0;min-height:2.8em" aria-live="polite">Make a sound near the Box.</p></div></div>
@@ -87,10 +89,15 @@ function show(c){
   $("auto").className=c.weather_enabled&&c.auto?"on":""; $("wxoff").className=c.weather_enabled===false?"on":"";
   document.querySelectorAll("[data-u]").forEach(b=>b.className=b.dataset.u==c.unit?"on":"");
   document.querySelectorAll("[data-s]").forEach(b=>b.className=(c.sound?String(c.sens):"0")==b.dataset.s?"on":"");
+  $("clk").replaceChildren(...c.brushes.map(b=>{const e=el("button",b.clock?"on":"",b.name);e.setAttribute("aria-pressed",b.clock);
+    e.onclick=()=>settings({["clock"+b.slot]:b.clock?0:1});return e}));
+  if(!c.brushes.length)$("clk").textContent="No brush paired yet.";
   $("ver").textContent=c.version}
 async function settings(form,done="Saved."){
-  const r=await fetch("/api/settings",form?{method:"POST",headers:{"X-IO-Screen":"1"},body:new URLSearchParams(form)}:{});
-  if(!r.ok){msg("Not saved: "+await r.text());return}show(await r.json());if(form)msg(done)}
+  try{
+    const r=await fetch("/api/settings",form?{method:"POST",headers:{"X-IO-Screen":"1"},body:new URLSearchParams(form)}:{});
+    if(!r.ok){msg((form?"Not saved: ":"Settings not loaded: ")+await r.text());return}show(await r.json());if(form)msg(done)
+  }catch(e){msg("The Box is not answering. "+(form?"The change may not be saved; reload the page to check.":"Reload the page to try again."))}}
 $("auto").onclick=()=>settings({place:"auto"});
 $("wxoff").onclick=()=>settings({place:"off"});
 document.querySelectorAll("[data-u]").forEach(b=>b.onclick=()=>settings({unit:b.dataset.u}));

@@ -18,8 +18,8 @@ Review 2026-12-27. Already there: X-IO-Screen header against CSRF, 1 s delay on 
 wrong password, size limits, timeouts, the first 4 KB checked before flash is
 touched, hidden password prompts, tests/device_web.py for wrong, unsigned and
 oversized uploads. Added: an update is kept only if the screen, Bluetooth, Wi-Fi and
-the web server all work; going back with a broken version is still to be tried on
-a real board. HTTPS is open: it protects the password from others on
+the web server all work; going back from a version with a hung screen worked on
+a real board (2026-12-27, see VALIDATION.md). HTTPS is open: it protects the password from others on
 the same network, but costs a certificate warning or setup on every phone.
 Not planned: Secure Boot, flash encryption (irreversible), anti-rollback (gets in
 the way of recovery; replaying an old version needs the password anyway).

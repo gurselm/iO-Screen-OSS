@@ -17,6 +17,8 @@
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include "form.h"
+#include "ble_scan.h"
+#include "brushes.h"
 #include "history.h"
 #include "net.h"
 #include "weather.h"
@@ -132,6 +134,8 @@ static void task(void *arg)
             }
         }
         wallclock_poll();
+        brushes_poll();
+        ble_scan_poll();
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }

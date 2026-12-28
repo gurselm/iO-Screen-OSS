@@ -5,6 +5,7 @@
 
 #include "bsp/esp-bsp.h"
 #include "esp_codec_dev.h"
+#include "esp_codec_dev_defaults.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -80,48 +81,80 @@ void sound_get_meter(sound_meter_t *m)
 }
 
 /* The mute switch cuts the microphone chip's power, which resets it; it is
- * set up again each time the switch is turned off. */
-static esp_codec_dev_handle_t open_mic(void)
+ * set up again each time the switch is turned off. As in the BSP's
+ * bsp_audio_codec_microphone_init, which keeps no way to free the parts. */
+static const audio_codec_ctrl_if_t *s_ctrl;
+static const audio_codec_if_t *s_codec;
+static esp_codec_dev_handle_t s_mic;
+
+static void close_mic(void)
 {
-    esp_codec_dev_handle_t mic = bsp_audio_codec_microphone_init();
+    if (s_mic) {
+        esp_codec_dev_close(s_mic);
+        esp_codec_dev_delete(s_mic);
+        s_mic = NULL;
+    }
+    if (s_codec) {
+        audio_codec_delete_codec_if(s_codec);
+        s_codec = NULL;
+    }
+    if (s_ctrl) {
+        audio_codec_delete_ctrl_if(s_ctrl);
+        s_ctrl = NULL;
+    }
+}
+
+static bool open_mic(void)
+{
+    if (bsp_i2c_init() == ESP_OK && (bsp_audio_get_codec_itf() || bsp_audio_init(NULL) == ESP_OK)) {
+        audio_codec_i2c_cfg_t i2c = {
+            .port = BSP_I2C_NUM, .addr = ES7210_CODEC_DEFAULT_ADDR, .bus_handle = bsp_i2c_get_handle(),
+        };
+        s_ctrl = audio_codec_new_i2c_ctrl(&i2c);
+    }
+    if (s_ctrl) {
+        es7210_codec_cfg_t es = { .ctrl_if = s_ctrl };
+        s_codec = es7210_codec_new(&es);
+    }
+    if (s_codec) {
+        esp_codec_dev_cfg_t dev = {
+            .dev_type = ESP_CODEC_DEV_TYPE_IN, .codec_if = s_codec, .data_if = bsp_audio_get_codec_itf(),
+        };
+        s_mic = esp_codec_dev_new(&dev);
+    }
     esp_codec_dev_sample_info_t fs = {
         .sample_rate = RATE, .channel = 2, .bits_per_sample = 16,
     };
-    if (!mic || esp_codec_dev_open(mic, &fs) != ESP_CODEC_DEV_OK) {
+    if (!s_mic || esp_codec_dev_open(s_mic, &fs) != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "microphone not available");
-        return NULL;
+        close_mic();
+        return false;
     }
-    esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
-    return mic;
+    esp_codec_dev_set_in_gain(s_mic, MIC_GAIN_DB);
+    return true;
 }
 
 static void task(void *arg)
 {
     (void)arg;
     int16_t *buf = malloc(BLOCK * 2 * sizeof(int16_t));
-    esp_codec_dev_handle_t mic = NULL;
     int warmup = 0, loud = 0, blocks = 0;
     float before = -100, peak = -100;
     while (buf) {
         if (muted() || !s_enabled) {
-            if (mic) {
-                esp_codec_dev_close(mic);
-                esp_codec_dev_delete(mic);
-                mic = NULL;
-            }
+            close_mic();
             vTaskDelay(pdMS_TO_TICKS(200));
             continue;
         }
-        if (!mic) {
+        if (!s_mic) {
             vTaskDelay(pdMS_TO_TICKS(300));   /* let the chip power up */
-            mic = open_mic();
-            if (!mic) {
+            if (!open_mic()) {
                 vTaskDelay(pdMS_TO_TICKS(5000));
                 continue;
             }
             warmup = 25;                      /* skip 0.5 s of startup noise */
         }
-        if (esp_codec_dev_read(mic, buf, BLOCK * 2 * sizeof(int16_t)) != ESP_CODEC_DEV_OK) {
+        if (esp_codec_dev_read(s_mic, buf, BLOCK * 2 * sizeof(int16_t)) != ESP_CODEC_DEV_OK) {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }

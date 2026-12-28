@@ -34,6 +34,7 @@ void brushes_snapshot(brush_t out[BRUSH_SLOTS]) { memcpy(out, s_b, sizeof s_b); 
 static int s_forgotten = -1;
 void brushes_forget(int slot) { s_forgotten = slot; s_b[slot].assigned = false; }
 void brushes_set_name(int slot, const char *n) { (void)slot; (void)n; }
+void brushes_set_clock(int slot, bool show) { s_b[slot].clock_hidden = !show; }
 static int s_samples;   /* made-up sessions, for the README pictures */
 int history_recent(const uint8_t a[6], history_rec_t *o, int max);
 void stats_load(const uint8_t a[6], stats_t *o);
@@ -163,15 +164,20 @@ static void expect(const char *what, bool clock, bool lit)
     }
 }
 
-/* The brushing time on the clock screen: the label with a background. */
-static lv_obj_t *s_brushing_label(void)
+static bool visible(lv_obj_t *o) { return !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN); }
+
+/* A brush's place on the clock screen has this text, on this colour. */
+static bool bar(int i, const char *t, lv_color_t c)
 {
-    for (unsigned i = 0; i < lv_obj_get_child_count(s_home); i++) {
-        lv_obj_t *o = lv_obj_get_child(s_home, i);
-        if (lv_obj_check_type(o, &lv_label_class) && lv_obj_get_style_bg_opa(o, 0) == LV_OPA_COVER) return o;
-    }
-    abort();
+    lv_obj_t *l[8], *o = home_brush_card(i);
+    int n = labels(o, l, 0);
+    bool ok = false;
+    for (int k = 0; k < n; k++) ok |= !strcmp(lv_label_get_text(l[k]), t);
+    ok = ok && lv_color_eq(lv_obj_get_style_bg_color(o, 0), c);
+    for (int k = 0; k < n && !ok; k++) printf("brush %d shows \"%s\"\n", i, lv_label_get_text(l[k]));
+    return ok;
 }
+#define COL_IDLE lv_color_hex(0x151B23)
 
 static void test_taps(void)
 {
@@ -198,7 +204,6 @@ static void test_taps(void)
     s_b[0].adv.state = ORALB_STATE_IDLE;
     pass(5);                expect("short pause", true, true);
     pass(8);                expect("finished: the result", false, true);
-    s_failed |= !lv_obj_has_flag(s_brushing_label(), LV_OBJ_FLAG_HIDDEN);
     tap(), pass(1);         expect("tap after brushing", false, false);
     s_b[0].running = true;
     s_b[0].adv.state = ORALB_STATE_RUNNING;
@@ -313,14 +318,14 @@ static void test_navigation(void)
     touch_obj(s_p.nav[0], 60);       check("Other", s_shown == 1);
     swipe(240, 120, 60, 120);        check("swipe to the other", s_shown == 0);
     touch_obj(s_p.nav[3], 60);       expect("Clock", true, true);
-    touch_obj(home_brush_button(), 60); check("the same brush again", s_shown == 0);
+    touch_obj(home_brush_card(0), 60); check("the same brush again", s_shown == 0);
     expect("brush button", false, true);
     touch(250, 170, 60);             expect("a tap beside the buttons: off", true, false);
 
     /* Forgetting asks first. */
     quiet(20);
     touch(160, 120, 60);
-    touch_obj(home_brush_button(), 60); expect("brush screen", false, true);
+    touch_obj(home_brush_card(0), 60); expect("brush screen", false, true);
     touch(100, 120, 900);            check("a long press asks", s_edit && s_forgotten == -1);
     shot("nav-forget");
     lv_obj_t *keep = lv_obj_get_child(s_edit, 2);
@@ -328,7 +333,7 @@ static void test_navigation(void)
     touch(100, 120, 900);
     quiet(65);                       check("unanswered: closes, keeps", !s_edit && s_forgotten == -1);
     if (!s_backlight_on) touch(160, 120, 60);
-    if (!lv_obj_has_flag(s_home, LV_OBJ_FLAG_HIDDEN)) touch_obj(home_brush_button(), 60);
+    if (visible(s_home)) touch_obj(home_brush_card(0), 60);
     touch(100, 120, 900);            check("asks again", s_edit);
     lv_obj_t *forget = s_edit ? lv_obj_get_child(s_edit, 3) : NULL;
     if (forget) touch_obj(forget, 60);
@@ -343,7 +348,7 @@ static void test_navigation(void)
     check("no buttons while brushing", lv_obj_has_flag(s_p.nav[3], LV_OBJ_FLAG_HIDDEN) && !lv_obj_has_flag(s_p.seg[0], LV_OBJ_FLAG_HIDDEN));
     swipe(160, 200, 160, 60);        check("no history while brushing", !s_hist);
     touch(160, 120, 60);             expect("tap to the clock", true, true);
-    touch_obj(home_brush_button(), 60); expect("button back to the brush", false, true);
+    touch_obj(home_brush_card(1), 60); expect("button back to the brush", false, true);
 
     /* Put down but still awake: the clock can be chosen and stays. */
     s_b[1].running = false;
@@ -464,7 +469,7 @@ static void readme_pictures(void)
     strcpy(s_b[1].name, "Sam");
     touch(160, 40, 60);
     shot("readme-clock");
-    touch_obj(home_brush_button(), 60);
+    touch_obj(home_brush_card(0), 60);
     shot("readme-brush");
     touch_obj(s_p.nav[1], 60);
     check("history for the README", s_hist);
@@ -490,6 +495,158 @@ static void readme_pictures(void)
     tap(), pass(1);
     shot("readme-clock-brushing");
     puts(s_failed ? "README pictures: FAILED" : "README pictures: as expected");
+}
+
+static bool shows(lv_obj_t *l, const char *t)
+{
+    bool ok = !strcmp(lv_label_get_text(l), t);
+    if (!ok) printf("got \"%s\"\n", lv_label_get_text(l));
+    return ok;
+}
+
+/* The brush stops being heard in the middle of brushing. */
+static void test_silence(void)
+{
+    memset(s_b, 0, sizeof s_b);
+    s_b[0] = (brush_t){ .name = "Alex", .assigned = true, .heard = true, .running = true, .session_s = 60, .last_heard_us = s_now };
+    s_b[0].adv.state = ORALB_STATE_RUNNING, s_b[0].adv.pressure_raw = 0x80, s_b[0].high_pressure_count = 1;
+    s_want_clock = false;
+    tick(NULL);
+    check("too hard", shows(s_p.state, "Ease off") && lv_obj_get_style_outline_width(s_p.panel, 0) == 3);
+    quiet(3);
+    check("the warning ends", shows(s_p.state, "Brushing") && lv_obj_get_style_outline_width(s_p.panel, 0) == 0);
+    check("the timer runs on", shows(s_p.time, "1:03"));
+    s_want_clock = true, tick(NULL), tick(NULL);
+    check("no red frame on the clock", !lv_obj_has_flag(s_home, LV_OBJ_FLAG_HIDDEN) && lv_obj_has_flag(s_alert, LV_OBJ_FLAG_HIDDEN));
+    check("the same time there", bar(0, "1:03", COL_RUN));
+    s_want_clock = false;
+    quiet(9);
+    check("but not for ever", shows(s_p.time, "1:05"));
+    s_b[0].session_s = 72, s_b[0].last_heard_us = s_now;
+    tick(NULL);
+    check("heard again: the brush's own time", shows(s_p.time, "1:12") && shows(s_p.state, "Ease off"));
+    quiet(16);
+    check("silent for long: no longer brushing", shows(s_p.state, "Asleep"));
+    puts(s_failed ? "silence: FAILED" : "silence: all as expected");
+}
+
+/* The brushes on the clock screen: how long ago, in use, hidden. */
+static void test_brush_bar(void)
+{
+    s_b[0] = (brush_t){ .name = "Alex", .assigned = true, .heard = true, .has_last_session = true, .last_session_s = 124 };
+    s_b[0].adv.state = ORALB_STATE_SLEEPING;
+    s_b[1] = s_b[0];
+    strcpy(s_b[1].name, "Sam");
+    s_b[0].last_session_time = s_wall - 5 * 3600;
+    s_b[1].last_session_time = s_wall - 3 * 86400;
+    s_wifi = s_weather_on = true, s_gen++;
+    quiet(200);
+    touch(160, 40, 60);              expect("clock", true, true);
+    check("how long ago", bar(0, "5h", COL_IDLE) && bar(1, "3d", COL_IDLE) && !visible(home_brush_button()));
+    s_b[0].last_session_end_us = s_now, s_b[1].last_session_time = 0;
+    quiet(1);
+    check("just now, unknown", bar(0, "now", COL_IDLE) && bar(1, "-", COL_IDLE));
+    s_b[1].last_session_time = s_wall - 23 * 3600, s_wall_rough = true;
+    s_b[0].last_session_end_us = s_now - 47 * 3600 * 1000000LL;
+    strcpy(s_b[0].name, "ABCDEFGHIJKLMNO");
+    shot("bar-long");
+    strcpy(s_b[0].name, "Morgan");
+    shot("bar-six-letters");
+    check("six letters fit", bar(0, "Morgan", COL_IDLE));
+    check("a rough clock", bar(1, "~23h", COL_IDLE));
+    s_b[1].last_session_time = s_wall - 20;
+    quiet(1);                        check("just now, by a rough clock", bar(1, "~now", COL_IDLE));
+    s_b[1].last_session_time = s_wall - 23 * 3600;
+    s_wall_rough = false;
+    s_b[0].has_last_session = false, s_b[0].last_session_end_us = 0, s_b[0].last_session_time = 0;
+    quiet(1);                        check("never brushed", bar(0, "-", COL_IDLE));
+    touch_obj(home_brush_card(1), 60); check("opens its brush", s_shown == 1);
+    expect("the brush", false, true);
+    touch_obj(s_p.nav[3], 60);       expect("back", true, true);
+
+    /* Hidden ones leave the room to the other, and still lead somewhere. */
+    s_b[0].clock_hidden = true;
+    quiet(1);                        check("one hidden", !visible(home_brush_card(0)) && visible(home_brush_card(1)));
+    check("the other has the room", lv_obj_get_width(home_brush_card(1)) == 300 || (lv_obj_update_layout(s_home), lv_obj_get_width(home_brush_card(1)) == 300));
+    shot("bar-one");
+    s_b[1].clock_hidden = true;
+    quiet(1);                        check("both hidden: one button", !visible(home_brush_card(1)) && visible(home_brush_button()));
+    shot("bar-none");
+    s_wifi = false;
+    quiet(1);                        check("the same on the plain clock", home_plain() && visible(home_brush_button()) && !visible(home_brush_card(0)));
+    shot("plain-hidden");
+    s_wifi = true, s_gen++;
+    quiet(1);
+    touch_obj(home_brush_button(), 60); expect("Brushes", false, true);
+    touch_obj(s_p.nav[3], 60);
+
+    /* The same with a finger: hold to take one off, pin to bring it back. */
+    s_b[0].clock_hidden = s_b[1].clock_hidden = false;
+    strcpy(s_b[0].name, "ABCDEFGHIJKLMNO");
+    quiet(1);
+    touch_obj(home_brush_card(1), 900); check("holding asks", s_edit && !s_b[1].clock_hidden);
+    expect("over the clock", true, true);
+    touch_obj(lv_obj_get_child(s_edit, 2), 60); check("Keep keeps it", !s_edit && !s_b[1].clock_hidden);
+    expect("still the clock", true, true);
+    touch_obj(home_brush_card(0), 900);
+    lv_obj_t *box = s_edit;
+    shot("bar-ask");
+    quiet(65);                       check("unanswered: closes, keeps", box && !s_edit && !s_b[0].clock_hidden);
+    if (!s_backlight_on) touch(160, 40, 60);
+    touch_obj(home_brush_card(1), 900);
+    touch_obj(lv_obj_get_child(s_edit, 3), 60); check("taken off", !s_edit && s_b[1].clock_hidden && !s_b[0].clock_hidden);
+    expect("on the clock without it", true, true);
+    check("its button is gone", !visible(home_brush_card(1)) && visible(home_brush_card(0)));
+    touch_obj(home_brush_card(0), 60); check("not hidden: no pin", !visible(s_p.pin));
+    touch_obj(s_p.nav[0], 60);       check("the hidden one can be pinned", s_shown == 1 && visible(s_p.pin));
+    s_b[1].last_high_pressure_count = 12;
+    shot("pin-too-hard");
+    s_b[1].last_high_pressure_count = 0;
+    shot("pin");
+    touch_obj(s_p.pin, 60);          expect("pinned: the clock", true, true);
+    check("with it", !s_b[1].clock_hidden && visible(home_brush_card(1)));
+    quiet(200);                      expect("dark", true, false);
+    touch_obj(home_brush_card(1), 900); check("holding a dark screen only wakes", !s_edit && s_backlight_on);
+    touch_obj(home_brush_card(1), 900); check("asks", s_edit);
+    s_b[0].running = true, s_b[0].adv.state = ORALB_STATE_RUNNING, s_b[0].last_heard_us = s_now;
+    quiet(1);                        check("brushing closes the question", !s_edit && !s_b[1].clock_hidden);
+    expect("and shows", false, true);
+    s_b[0].clock_hidden = true;
+    quiet(1);                        check("no pin while brushing", !visible(s_p.pin));
+    s_b[0].last_heard_us = s_now;
+    tap(), quiet(1);                 expect("the clock", true, true);
+    touch_obj(home_brush_card(0), 900); check("in use: holding does nothing", !s_edit && s_b[0].clock_hidden);
+    lv_obj_send_event(home_brush_card(1), LV_EVENT_LONG_PRESSED, NULL);
+    check("nor on the other one: no question flashes up", !s_edit);
+    s_b[0].running = false, s_b[0].adv.state = ORALB_STATE_SLEEPING;
+    quiet(20);
+
+    /* Both at once: each its own time and warning, hidden or not. */
+    s_b[1].clock_hidden = false;
+    for (int i = 0; i < 2; i++) {
+        s_b[i].running = true, s_b[i].adv.state = ORALB_STATE_RUNNING, s_b[i].last_heard_us = s_now;
+        s_b[i].session_s = i ? 47 : 130;
+    }
+    strcpy(s_b[0].name, "Alex");
+    tick(NULL);
+    s_want_clock = true;
+    s_shown = 0;
+    s_b[1].adv.pressure_raw = 0x80;
+    tick(NULL);
+    check("both in use", bar(0, "2:10", COL_DONE) && bar(1, "0:47", COL_HIGH));
+    check("the frame warns for either", visible(s_alert) && s_shown == 0);
+    s_b[1].last_heard_us = s_now + 200000;
+    shot("bar-both");
+    quiet(3);                        check("the warning ends", bar(1, "0:50", COL_RUN) && !visible(s_alert));
+    s_b[1].running = false, s_b[1].adv.state = ORALB_STATE_IDLE, s_b[1].last_session_end_us = s_now;
+    for (int i = 0; i < 60; i++) s_b[0].last_heard_us = s_now, quiet(1);
+    check("one stops, the other goes on", bar(0, "2:11", COL_DONE) && bar(1, "1m", COL_IDLE) && visible(s_home));
+    s_wifi = false;
+    s_b[0].last_heard_us = s_now, quiet(1);
+    check("the same on the plain clock", home_plain() && bar(0, "Brushing", COL_DONE) && bar(1, "1m ago", COL_IDLE));
+    s_wifi = true, s_gen++;
+    quiet(30);                       check("silent: ends", !visible(home_brush_card(0)) || !visible(s_home));
+    puts(s_failed ? "brushes on the clock: FAILED" : "brushes on the clock: all as expected");
 }
 
 int main(int argc, char **argv)
@@ -539,5 +696,7 @@ int main(int argc, char **argv)
     shot("finished");
     test_taps();
     test_navigation();
+    test_silence();
+    test_brush_bar();
     return s_failed;
 }

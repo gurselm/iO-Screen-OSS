@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "ble_scan.h"
+#include "brushes.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
@@ -79,6 +80,7 @@ static void trial_task(void *arg)
         }
     } else {
         ESP_LOGE(TAG, "new version failed its trial; going back");
+        /* Nothing of the failed version may be needed for this, saving included. */
         esp_ota_mark_app_invalid_rollback_and_reboot();
     }
     vTaskDelete(NULL);
@@ -125,6 +127,7 @@ static void restart_task(void *arg)
 {
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(1000));   /* let the answer go out */
+    brushes_save();
     esp_restart();
 }
 
@@ -201,6 +204,6 @@ esp_err_t ota_receive(httpd_req_t *req)
     ESP_LOGI(TAG, "update stored; restarting");
     httpd_resp_set_type(req, "text/plain");
     httpd_resp_sendstr(req, "OK, restarting\n");
-    xTaskCreate(restart_task, "ota_restart", 2048, NULL, 5, NULL);
+    xTaskCreate(restart_task, "ota_restart", 4096, NULL, 5, NULL);
     return ESP_OK;
 }

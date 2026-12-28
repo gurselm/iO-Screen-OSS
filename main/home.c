@@ -23,6 +23,8 @@
 #define COL_SNOW lv_color_hex(0xFFFFFF)
 #define DEG "\xC2\xB0"
 #define CARDS 3
+#define BAR_Y 198           /* the brushes, under the forecast */
+#define BAR_H 36
 #define GAUGE 112           /* box of the temperature gauge */
 #define GAUGE_X 200
 #define GAUGE_START 135     /* degrees, clockwise from the right */
@@ -30,10 +32,11 @@
 
 LV_FONT_DECLARE(font_clock)
 
-static lv_obj_t *s_root, *s_time, *s_date, *s_now_icon, *s_now_temp, *s_rain, *s_city, *s_brushing, *s_hint, *s_brush_btn;
-static lv_obj_t *s_bcard[HOME_BRUSHES], *s_bname[HOME_BRUSHES], *s_bsecs[HOME_BRUSHES], *s_bwhen[HOME_BRUSHES];
+static lv_obj_t *s_root, *s_time, *s_date, *s_now_icon, *s_now_temp, *s_rain, *s_city, *s_hint, *s_brush_btn;
+static lv_obj_t *s_bcard[HOME_BRUSHES], *s_bname[HOME_BRUSHES], *s_bsecs[HOME_BRUSHES], *s_bwhen[HOME_BRUSHES], *s_bicon[HOME_BRUSHES];
 static lv_obj_t *s_time_area;
-static bool s_plain, s_bpaired[HOME_BRUSHES];
+static bool s_plain;
+static home_brush_t s_brush[HOME_BRUSHES];
 static lv_obj_t *s_gauge, *s_low, *s_high;
 static struct { float low, high, now; bool fahrenheit; int rain; } s_range;   /* rain: %, -1 = unknown */
 static lv_obj_t *s_card[CARDS], *s_card_day[CARDS], *s_card_icon[CARDS], *s_card_temp[CARDS];
@@ -255,16 +258,27 @@ static void on_gauge_draw(lv_event_t *e)
 #undef AT
 }
 
+/* A small toothbrush, 18 x 24. */
 static void on_brush_draw(lv_event_t *e)
 {
     lv_layer_t *l = lv_event_get_layer(e);
     lv_area_t a;
     lv_obj_get_coords(lv_event_get_target_obj(e), &a);
     int x = a.x1, y = a.y1;
-    line(l, x + 13, y + 8, x + 13, y + 32, 6, COL_CLOUD);        /* handle and head */
-    for (int i = 0; i < 4; i++) {
-        line(l, x + 19, y + 8 + i * 3, x + 25, y + 8 + i * 3, 2, COL_RAIN);   /* bristles */
+    line(l, x + 5, y + 3, x + 5, y + 21, 4, COL_CLOUD);          /* handle and head */
+    for (int i = 0; i < 3; i++) {
+        line(l, x + 9, y + 3 + i * 3, x + 14, y + 3 + i * 3, 1, COL_RAIN);   /* bristles */
     }
+}
+
+static lv_obj_t *brush_icon(lv_obj_t *parent)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_size(o, 18, 24);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(o, on_brush_draw, LV_EVENT_DRAW_MAIN, NULL);
+    return o;
 }
 
 lv_obj_t *home_brush_button(void)
@@ -305,7 +319,7 @@ lv_obj_t *home_create(lv_obj_t *parent)
     lv_obj_set_pos(s_date, 16, 56);   /* two lines: weekday, day */
 
     s_now_icon = icon(s_root, 46);
-    lv_obj_set_pos(s_now_icon, 152, 8);
+    lv_obj_set_pos(s_now_icon, 152, 27);
     s_rain = label(s_root, &lv_font_montserrat_14, COL_RAIN);
     lv_obj_align(s_rain, LV_ALIGN_TOP_RIGHT, -(320 - GAUGE_X + 6), 105);
     s_city = label(s_root, &lv_font_montserrat_14, COL_DIM);
@@ -313,23 +327,18 @@ lv_obj_t *home_create(lv_obj_t *parent)
     lv_obj_set_size(s_city, 102, 18);   /* leaves room for "Rain 100%" */
     lv_obj_set_pos(s_city, 16, 105);
 
-    s_brushing = label(s_root, &lv_font_montserrat_20, COL_BG);
-    lv_obj_set_pos(s_brushing, 14, 102);
-    lv_obj_set_style_bg_opa(s_brushing, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_brushing, 8, 0);
-    lv_obj_set_style_pad_hor(s_brushing, 10, 0);
-    lv_obj_add_flag(s_brushing, LV_OBJ_FLAG_HIDDEN);
-
     s_brush_btn = lv_obj_create(s_root);
     lv_obj_remove_style_all(s_brush_btn);
-    lv_obj_set_size(s_brush_btn, 36, 40);
-    lv_obj_set_pos(s_brush_btn, 162, 58);
+    lv_obj_set_size(s_brush_btn, 300, BAR_H);
+    lv_obj_set_pos(s_brush_btn, 10, BAR_Y);
     lv_obj_set_style_bg_color(s_brush_btn, COL_CARD, 0);
     lv_obj_set_style_bg_opa(s_brush_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_brush_btn, 10, 0);
-    lv_obj_set_ext_click_area(s_brush_btn, 6);
+    lv_obj_set_style_radius(s_brush_btn, 12, 0);
     lv_obj_remove_flag(s_brush_btn, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(s_brush_btn, on_brush_draw, LV_EVENT_DRAW_MAIN_END, NULL);
+    lv_obj_align(brush_icon(s_brush_btn), LV_ALIGN_CENTER, -52, 0);
+    lv_obj_t *all = label(s_brush_btn, &lv_font_montserrat_20, COL_DIM);
+    lv_label_set_text(all, "Brushes");
+    lv_obj_align(all, LV_ALIGN_CENTER, 6, 0);
 
     s_gauge = lv_obj_create(s_root);
     lv_obj_remove_style_all(s_gauge);
@@ -349,18 +358,18 @@ lv_obj_t *home_create(lv_obj_t *parent)
     for (int i = 0; i < CARDS; i++) {
         lv_obj_t *c = s_card[i] = lv_obj_create(s_root);
         lv_obj_remove_style_all(c);
-        lv_obj_set_size(c, w, 108);
-        lv_obj_set_pos(c, 10 + i * (w + 8), 128);
+        lv_obj_set_size(c, w, 66);
+        lv_obj_set_pos(c, 10 + i * (w + 8), 126);
         lv_obj_set_style_bg_color(c, COL_CARD, 0);
         lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(c, 12, 0);
         lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         s_card_day[i] = label(c, &lv_font_montserrat_20, COL_DIM);
-        lv_obj_align(s_card_day[i], LV_ALIGN_TOP_MID, 0, 5);
-        s_card_icon[i] = icon(c, 44);
-        lv_obj_align(s_card_icon[i], LV_ALIGN_TOP_MID, 0, 30);
+        lv_obj_set_pos(s_card_day[i], 7, 7);
+        s_card_icon[i] = icon(c, 32);
+        lv_obj_set_pos(s_card_icon[i], w - 36, 3);
         s_card_temp[i] = label(c, &lv_font_montserrat_20, COL_TEXT);
-        lv_obj_align(s_card_temp[i], LV_ALIGN_TOP_MID, 0, 79);
+        lv_obj_align(s_card_temp[i], LV_ALIGN_TOP_MID, 0, 39);
     }
     for (int i = 0; i < HOME_BRUSHES; i++) {
         lv_obj_t *c = s_bcard[i] = lv_obj_create(s_root);
@@ -372,18 +381,17 @@ lv_obj_t *home_create(lv_obj_t *parent)
         lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
         s_bname[i] = label(c, &lv_font_montserrat_20, COL_DIM);
         lv_label_set_long_mode(s_bname[i], LV_LABEL_LONG_DOT);
-        lv_obj_set_style_text_align(s_bname[i], LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_align(s_bname[i], LV_ALIGN_TOP_MID, 0, 5);
         s_bsecs[i] = label(c, &lv_font_montserrat_36, COL_TEXT);
         lv_obj_align(s_bsecs[i], LV_ALIGN_TOP_MID, 0, 31);
         s_bwhen[i] = label(c, &lv_font_montserrat_14, COL_DIM);
-        lv_obj_align(s_bwhen[i], LV_ALIGN_TOP_MID, 0, 74);
+        s_bicon[i] = brush_icon(c);
+        lv_obj_set_pos(s_bicon[i], 8, (BAR_H - 24) / 2);
     }
     s_hint = label(s_root, &lv_font_montserrat_14, COL_DIM);
     lv_label_set_long_mode(s_hint, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(s_hint, 288);
     lv_obj_set_style_text_align(s_hint, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_hint, LV_ALIGN_BOTTOM_MID, 0, -40);
+    lv_obj_align(s_hint, LV_ALIGN_BOTTOM_MID, 0, -62);
     return s_root;
 }
 
@@ -391,18 +399,6 @@ static void set_text(lv_obj_t *l, const char *t)
 {
     if (strcmp(lv_label_get_text(l), t) != 0) {
         lv_label_set_text(l, t);
-    }
-}
-
-void home_brushing(int secs, lv_color_t c)
-{
-    lv_obj_set_flag(s_brushing, LV_OBJ_FLAG_HIDDEN, secs < 0);
-    lv_obj_set_flag(s_plain ? s_date : s_city, LV_OBJ_FLAG_HIDDEN, secs >= 0);
-    if (secs >= 0) {
-        char t[16];
-        snprintf(t, sizeof t, "%d:%02d", secs / 60, secs % 60);
-        set_text(s_brushing, t);
-        lv_obj_set_style_bg_color(s_brushing, c, 0);
     }
 }
 
@@ -423,15 +419,104 @@ lv_obj_t *home_brush_card(int i)
 
 void home_set_brush(int i, const home_brush_t *b)
 {
-    s_bpaired[i] = b->paired;
+    s_brush[i] = *b;
+}
+
+/* On the plain clock: name, brushing time and how long ago, one below the other. */
+static void draw_card(int i, int w)
+{
+    const home_brush_t *b = &s_brush[i];
+    bool on = b->brushing >= 0;
+    int secs = on ? b->brushing : b->secs;
     char t[16] = "-:--";
-    if (b->secs >= 0) {
-        snprintf(t, sizeof t, "%d:%02d", b->secs / 60, b->secs % 60);
+    if (secs >= 0) {
+        snprintf(t, sizeof t, "%d:%02d", secs / 60, secs % 60);
     }
+    lv_obj_add_flag(s_bicon[i], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_size(s_bname[i], w - 16, 24);
+    lv_obj_align(s_bname[i], LV_ALIGN_TOP_MID, 0, 5);
+    lv_obj_set_style_text_align(s_bname[i], LV_TEXT_ALIGN_CENTER, 0);
     set_text(s_bname[i], b->name);
     set_text(s_bsecs[i], t);
-    set_text(s_bwhen[i], b->secs < 0 ? "No sessions yet" : b->when[0] ? b->when : "Last session");
-    lv_obj_set_style_text_color(s_bsecs[i], b->secs >= 0 && b->full ? COL_GOOD : COL_TEXT, 0);
+    lv_obj_set_style_text_font(s_bwhen[i], &lv_font_montserrat_14, 0);
+    set_text(s_bwhen[i], on ? "Brushing" : secs < 0 ? "No sessions yet" : b->when[0] ? b->when : "Last session");
+    lv_obj_align(s_bwhen[i], LV_ALIGN_TOP_MID, 0, 74);
+    lv_obj_set_style_text_color(s_bsecs[i], on ? COL_BG : secs >= 0 && b->full ? COL_GOOD : COL_TEXT, 0);
+    lv_obj_set_style_text_color(s_bwhen[i], on ? COL_BG : COL_DIM, 0);
+}
+
+/* Under the weather: "Alex 5h", or the time while brushing, on one line. */
+static void draw_bar(int i, int w)
+{
+    const home_brush_t *b = &s_brush[i];
+    bool on = b->brushing >= 0;
+    char t[20];
+    if (on) {
+        snprintf(t, sizeof t, "%d:%02d", b->brushing / 60, b->brushing % 60);
+    } else if (strstr(b->when, "just now")) {
+        strcpy(t, b->when[0] == '~' ? "~now" : "now");
+    } else {
+        snprintf(t, sizeof t, "%s", b->when[0] ? b->when : "-");
+        char *ago = strstr(t, " ago");
+        if (ago) {
+            *ago = '\0';
+        }
+    }
+    lv_point_t size, name;
+    lv_text_get_size(&size, t, &lv_font_montserrat_20, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&name, b->name, &lv_font_montserrat_20, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    /* The name matters more than the icon; the colour in use says enough. */
+    bool icon = !on && 28 + name.x + 8 + size.x + 10 < w;
+    int x = icon ? 28 : 10;
+    lv_obj_set_flag(s_bicon[i], LV_OBJ_FLAG_HIDDEN, !icon);
+    lv_obj_set_size(s_bname[i], w - x - size.x - 18, 24);
+    lv_obj_align(s_bname[i], LV_ALIGN_TOP_LEFT, x, 7);
+    lv_obj_set_style_text_align(s_bname[i], LV_TEXT_ALIGN_LEFT, 0);
+    set_text(s_bname[i], b->name);
+    lv_obj_set_style_text_font(s_bwhen[i], &lv_font_montserrat_20, 0);
+    set_text(s_bwhen[i], t);
+    lv_obj_align(s_bwhen[i], LV_ALIGN_TOP_RIGHT, -10, 7);
+    lv_obj_set_style_text_color(s_bwhen[i], on ? COL_BG : COL_TEXT, 0);
+}
+
+/* The brushes share the width. One in use always shows, also if it was
+ * hidden: its time is what the clock is for then. */
+static void layout_brushes(void)
+{
+    static home_brush_t drawn[HOME_BRUSHES];
+    static int drawn_plain = -1;
+    if (drawn_plain == s_plain && memcmp(drawn, s_brush, sizeof drawn) == 0) {
+        return;
+    }
+    drawn_plain = s_plain;
+    memcpy(drawn, s_brush, sizeof drawn);
+    bool show[HOME_BRUSHES], paired = false;
+    int n = 0, k = 0;
+    for (int i = 0; i < HOME_BRUSHES; i++) {
+        show[i] = s_brush[i].paired && (!s_brush[i].hidden || s_brush[i].brushing >= 0);
+        paired |= s_brush[i].paired;
+        n += show[i];
+    }
+    int w = n ? (300 - (n - 1) * 8) / n : 0;
+    for (int i = 0; i < HOME_BRUSHES; i++) {
+        lv_obj_set_flag(s_bcard[i], LV_OBJ_FLAG_HIDDEN, !show[i]);
+        if (!show[i]) {
+            continue;
+        }
+        bool on = s_brush[i].brushing >= 0;
+        lv_obj_set_size(s_bcard[i], w, s_plain ? 98 : BAR_H);
+        lv_obj_set_pos(s_bcard[i], 10 + k++ * (w + 8), s_plain ? 134 : BAR_Y);
+        lv_obj_set_style_bg_color(s_bcard[i], on ? s_brush[i].color : COL_CARD, 0);
+        lv_obj_set_style_text_color(s_bname[i], on ? COL_BG : COL_DIM, 0);
+        lv_obj_set_flag(s_bsecs[i], LV_OBJ_FLAG_HIDDEN, !s_plain);
+        if (s_plain) {
+            draw_card(i, w);
+        } else {
+            draw_bar(i, w);
+        }
+    }
+    /* None to show: one button still leads to them, or to pairing. */
+    lv_obj_set_flag(s_brush_btn, LV_OBJ_FLAG_HIDDEN, n > 0 || (s_plain && !paired));
 }
 
 /* Places the time and date for one kind of screen, hides what belongs to
@@ -443,13 +528,7 @@ static void set_plain(bool plain)
     lv_obj_set_style_text_font(s_time, plain ? &font_clock : &lv_font_montserrat_48, 0);
     lv_obj_align(s_time, plain ? LV_ALIGN_TOP_MID : LV_ALIGN_TOP_LEFT, plain ? 0 : 14, plain ? 14 : 4);
     lv_obj_align(s_date, plain ? LV_ALIGN_TOP_MID : LV_ALIGN_TOP_LEFT, plain ? 0 : 16, plain ? 101 : 56);
-    lv_obj_align(s_brushing, plain ? LV_ALIGN_TOP_MID : LV_ALIGN_TOP_LEFT, plain ? 0 : 14, plain ? 101 : 102);
-    lv_obj_set_flag(s_brush_btn, LV_OBJ_FLAG_HIDDEN, plain);
     lv_obj_set_flag(s_time_area, LV_OBJ_FLAG_HIDDEN, !plain);
-    lv_obj_t *const both[] = { s_date, s_city };
-    for (int i = 0; i < 2; i++) {
-        lv_obj_remove_flag(both[i], LV_OBJ_FLAG_HIDDEN);
-    }
     lv_obj_t *const texts[] = { s_now_temp, s_rain, s_city, s_low, s_high, s_hint };
     for (size_t i = 0; i < sizeof texts / sizeof texts[0] && plain; i++) {
         set_text(texts[i], "");
@@ -461,28 +540,6 @@ static void set_plain(bool plain)
     for (int i = 0; i < CARDS && plain; i++) {
         lv_obj_add_flag(s_card[i], LV_OBJ_FLAG_HIDDEN);
     }
-    for (int i = 0; i < HOME_BRUSHES && !plain; i++) {
-        lv_obj_add_flag(s_bcard[i], LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
-/* The paired brushes share the width. */
-static void layout_brush_cards(void)
-{
-    int n = 0, k = 0;
-    for (int i = 0; i < HOME_BRUSHES; i++) {
-        n += s_bpaired[i];
-    }
-    int w = n ? (300 - (n - 1) * 8) / n : 0;
-    for (int i = 0; i < HOME_BRUSHES; i++) {
-        lv_obj_set_flag(s_bcard[i], LV_OBJ_FLAG_HIDDEN, !s_bpaired[i]);
-        if (s_bpaired[i]) {
-            lv_obj_set_size(s_bcard[i], w, 98);
-            lv_obj_set_pos(s_bcard[i], 10 + k++ * (w + 8), 134);
-            lv_obj_set_size(s_bname[i], w - 16, 24);
-        }
-    }
-    set_text(s_hint, n ? "" : "Start brushing to pair a brush.");
 }
 
 /* 0 = Sunday (Sakamoto). */
@@ -528,8 +585,13 @@ void home_update(void)
         set_text(s_date, net_configured() ? s_plain ? "Waiting for the time" : "Waiting for\nthe time"
                                           : "Tap to set the time");
     }
+    layout_brushes();
     if (s_plain) {
-        layout_brush_cards();
+        bool paired = false;
+        for (int i = 0; i < HOME_BRUSHES; i++) {
+            paired |= s_brush[i].paired;
+        }
+        set_text(s_hint, paired ? "" : "Start brushing to pair a brush.");
         return;
     }
 

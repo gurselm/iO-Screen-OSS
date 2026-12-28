@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "history.h"
 #include "nvs.h"
 #include "wallclock.h"
@@ -13,6 +14,11 @@
 static const char *TAG = "brushes";
 static brush_t s_slots[BRUSH_SLOTS];
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
+/* Held from ending a session until its record is stored, so that two tasks
+ * can't store parts of one session twice or in the wrong order. */
+static SemaphoreHandle_t s_store;
+/* Counts the sessions begun in a slot, to match a saved record to its session. */
+static uint32_t s_run[BRUSH_SLOTS];
 /* Last raw payload per slot, so the log only shows changes. */
 static uint8_t s_last_raw[BRUSH_SLOTS][16];
 static int s_last_raw_len[BRUSH_SLOTS];
@@ -44,6 +50,16 @@ static void load_name(nvs_handle_t h, const uint8_t addr[6], char name[BRUSH_NAM
     if (nvs_get_str(h, key, name, &len) != ESP_OK) {
         name[0] = '\0';
     }
+}
+
+/* "c" and the address: 1 = not on the clock screen. */
+static bool load_hidden(nvs_handle_t h, const uint8_t addr[6])
+{
+    char key[16];
+    uint8_t v = 0;
+    name_key(addr, key);
+    key[0] = 'c';
+    return nvs_get_u8(h, key, &v) == ESP_OK && v == 1;
 }
 
 /* Earlier versions stored names per slot ("name0"); move them to the brush
@@ -109,6 +125,24 @@ static void restore_last(brush_t *b, const history_rec_t *r)
     b->last_session_approx = r->approx;
 }
 
+/* The Box restarted in the middle of a session, or in a pause of one: the brush
+ * keeps its timer, so take the session up again instead of storing it twice.
+ * Only a clock that ran on meanwhile can tell how long ago it was. */
+static void take_up(brush_t *b, const history_rec_t *r)
+{
+    bool approx;
+    uint32_t wall = wallclock_now(&approx);
+    if (!wall || approx || !r->time || r->approx || r->time > wall ||
+        wall - r->time >= BRUSH_RESUME_S) {
+        return;
+    }
+    b->session_id = r->id;
+    b->session_s = r->secs;
+    b->high_pressure_count = r->high_count;
+    b->high_map = r->high_map;
+    b->last_running_us = esp_timer_get_time() - (wall - r->time) * 1000000LL;
+}
+
 static void save_model(int i, uint8_t model_id)
 {
     nvs_handle_t h;
@@ -146,6 +180,9 @@ static void save_slot(int i, const uint8_t *addr)
 
 void brushes_init(void)
 {
+    if (!s_store) {
+        s_store = xSemaphoreCreateMutex();
+    }
     nvs_handle_t h;
     if (nvs_open("brushes", NVS_READWRITE, &h) != ESP_OK) {
         return;
@@ -158,9 +195,11 @@ void brushes_init(void)
         if (nvs_get_blob(h, key, s_slots[i].addr, &len) == ESP_OK && len == 6) {
             s_slots[i].assigned = true;
             load_name(h, s_slots[i].addr, s_slots[i].name);
+            s_slots[i].clock_hidden = load_hidden(h, s_slots[i].addr);
             history_rec_t last;
             if (history_recent(s_slots[i].addr, &last, 1) == 1) {
                 restore_last(&s_slots[i], &last);
+                take_up(&s_slots[i], &last);
             }
             char mkey[8];
             snprintf(mkey, sizeof mkey, "model%d", i);
@@ -171,6 +210,51 @@ void brushes_init(void)
         }
     }
     nvs_close(h);
+}
+
+/* Writes a finished session to flash; its id lets a resumed one replace it. */
+static void store_session(int slot, uint32_t run, history_rec_t *rec)
+{
+    uint32_t id = history_append(rec);
+    portENTER_CRITICAL(&s_lock);
+    /* Not if the same advert began a new one, or the brush was forgotten. */
+    if (s_run[slot] == run) {
+        s_slots[slot].session_id = id;
+    }
+    portEXIT_CRITICAL(&s_lock);
+}
+
+static void end_sessions(bool all)
+{
+    for (int i = 0; i < BRUSH_SLOTS; i++) {
+        bool approx, finished = false;
+        uint32_t wall = wallclock_now(&approx), run;
+        history_rec_t rec;
+        xSemaphoreTake(s_store, portMAX_DELAY);
+        portENTER_CRITICAL(&s_lock);
+        int64_t now = esp_timer_get_time();
+        brush_t *b = &s_slots[i];
+        if (b->running && (all || !brush_live(b, now))) {
+            finished = finish_session(b, now, wall, approx, &rec);
+            b->running = false;
+        }
+        run = s_run[i];
+        portEXIT_CRITICAL(&s_lock);
+        if (finished) {
+            store_session(i, run, &rec);
+        }
+        xSemaphoreGive(s_store);
+    }
+}
+
+void brushes_poll(void)
+{
+    end_sessions(false);
+}
+
+void brushes_save(void)
+{
+    end_sessions(true);
 }
 
 void brushes_on_adv(const uint8_t addr[6], int8_t rssi, const oralb_adv_t *adv,
@@ -184,7 +268,9 @@ void brushes_on_adv(const uint8_t addr[6], int8_t rssi, const oralb_adv_t *adv,
     bool model_changed = false;
     bool finished = false;
     history_rec_t rec;
+    uint32_t run = 0;
 
+    xSemaphoreTake(s_store, portMAX_DELAY);
     portENTER_CRITICAL(&s_lock);
     for (int i = 0; i < BRUSH_SLOTS; i++) {
         if (s_slots[i].assigned && memcmp(s_slots[i].addr, addr, 6) == 0) {
@@ -218,9 +304,11 @@ void brushes_on_adv(const uint8_t addr[6], int8_t rssi, const oralb_adv_t *adv,
         if (was_running && (!running || adv->brush_time_s < b->session_s ||
                             now - b->last_running_us >= BRUSH_RESUME_S * 1000000LL)) {
             finished = finish_session(b, now, wall, approx, &rec);
+            run = s_run[slot];
             was_running = false;
             b->running = false;
         }
+        was_high = was_high && was_running;   /* a press of this session */
         if (running && !was_running) {
             /* The brush keeps its timer over a short pause. */
             bool resumed = b->session_s > 0 && adv->brush_time_s >= b->session_s &&
@@ -228,15 +316,19 @@ void brushes_on_adv(const uint8_t addr[6], int8_t rssi, const oralb_adv_t *adv,
             if (!resumed) {
                 b->session_s = 0;
                 b->session_id = 0;
+                s_run[slot]++;
                 b->high_pressure_count = 0;
                 memset(&b->high_map, 0, sizeof(b->high_map));
             }
         }
         if (running) {
             if (high) {
-                /* If it was already high, also cover missed adverts. */
-                mark_high(&b->high_map, was_running && was_high ? b->session_s : adv->brush_time_s,
-                          adv->brush_time_s);
+                /* If it was already high, also cover a few missed adverts. */
+                if (was_high) {
+                    int sure = b->session_s + BRUSH_PRESSURE_S;
+                    mark_high(&b->high_map, b->session_s, sure < adv->brush_time_s ? sure : adv->brush_time_s);
+                }
+                mark_high(&b->high_map, adv->brush_time_s, adv->brush_time_s);
             }
             b->session_s = adv->brush_time_s;
             b->last_running_us = now;
@@ -258,22 +350,19 @@ void brushes_on_adv(const uint8_t addr[6], int8_t rssi, const oralb_adv_t *adv,
     portEXIT_CRITICAL(&s_lock);
 
     if (finished) {
-        uint32_t id = history_append(&rec);
-        portENTER_CRITICAL(&s_lock);
-        brush_t *b = &s_slots[slot];
-        if (b->assigned && memcmp(b->addr, addr, 6) == 0 && !b->running) {
-            b->session_id = id;
-        }
-        portEXIT_CRITICAL(&s_lock);
+        store_session(slot, run, &rec);
     }
+    xSemaphoreGive(s_store);
     if (newly_assigned) {
         ESP_LOGI(TAG, "bound %s to slot %d", oralb_model_str(adv->model_id), slot + 1);
         save_slot(slot, addr);
         char name[BRUSH_NAME_MAX + 1] = {0};
+        bool hidden = false;
         nvs_handle_t h;
         if (nvs_open("brushes", NVS_READWRITE, &h) == ESP_OK) {
             migrate_slot_names(h);
             load_name(h, addr, name);
+            hidden = load_hidden(h, addr);
             nvs_close(h);
         }
         history_rec_t last;
@@ -281,6 +370,7 @@ void brushes_on_adv(const uint8_t addr[6], int8_t rssi, const oralb_adv_t *adv,
         portENTER_CRITICAL(&s_lock);
         if (s_slots[slot].assigned && memcmp(s_slots[slot].addr, addr, 6) == 0) {
             memcpy(s_slots[slot].name, name, sizeof(name));
+            s_slots[slot].clock_hidden = hidden;
             if (have_last) {
                 restore_last(&s_slots[slot], &last);
             }
@@ -324,6 +414,7 @@ void brushes_forget(int slot)
     }
     portENTER_CRITICAL(&s_lock);
     memset(&s_slots[slot], 0, sizeof(s_slots[slot]));
+    s_run[slot]++;
     s_last_raw_len[slot] = 0;
     portEXIT_CRITICAL(&s_lock);
     save_slot(slot, NULL);
@@ -371,4 +462,29 @@ void brushes_set_name(int slot, const char *name)
         nvs_close(h);
     }
     ESP_LOGI(TAG, "slot %d named \"%s\"", slot + 1, clean);
+}
+
+void brushes_set_clock(int slot, bool show)
+{
+    if (slot < 0 || slot >= BRUSH_SLOTS) {
+        return;
+    }
+    uint8_t addr[6];
+    portENTER_CRITICAL(&s_lock);
+    bool changed = s_slots[slot].assigned && s_slots[slot].clock_hidden == show;
+    if (changed) {
+        s_slots[slot].clock_hidden = !show;
+        memcpy(addr, s_slots[slot].addr, sizeof(addr));
+    }
+    portEXIT_CRITICAL(&s_lock);
+    nvs_handle_t h;
+    if (!changed || nvs_open("brushes", NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    char key[16];
+    name_key(addr, key);
+    key[0] = 'c';
+    nvs_set_u8(h, key, !show);
+    nvs_commit(h);
+    nvs_close(h);
 }

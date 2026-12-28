@@ -36,3 +36,5 @@ uint32_t history_append(history_rec_t *r);
 int history_recent(const uint8_t addr[6], history_rec_t *out, int max);
 /* Every stored record, oldest first, superseded ones included. */
 void history_each(void (*cb)(const history_rec_t *r, void *arg), void *arg);
+/* Every session once, in its final form, oldest first. */
+void history_sessions(void (*cb)(const history_rec_t *r, void *arg), void *arg);

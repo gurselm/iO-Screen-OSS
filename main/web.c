@@ -178,6 +178,15 @@ static void json_str(char *out, size_t n, const char *s)
     out[k] = '\0';
 }
 
+static void brush_name(char *out, size_t n, const brush_t *b, int slot)
+{
+    if (b->name[0]) {
+        json_str(out, n, b->name);
+    } else {
+        snprintf(out, n, "Brush %d", slot + 1);
+    }
+}
+
 static esp_err_t get_stats(httpd_req_t *req)
 {
     if (!allowed(req)) {
@@ -203,11 +212,7 @@ static esp_err_t get_stats(httpd_req_t *req)
         }
         stats_t s;
         stats_load(b[i].addr, &s);
-        if (b[i].name[0]) {
-            json_str(name, sizeof name, b[i].name);
-        } else {
-            snprintf(name, sizeof name, "Brush %d", i + 1);
-        }
+        brush_name(name, sizeof name, &b[i], i);
         snprintf(buf, sizeof buf,
                  "%s{\"name\":\"%s\",\"model\":\"%s\",\"days\":%d,\"active_days\":%d,"
                  "\"sessions\":%d,\"full\":%d,\"total_s\":%u,\"too_hard\":%u,\"day_s\":[",
@@ -234,16 +239,10 @@ static esp_err_t get_stats(httpd_req_t *req)
     return httpd_resp_sendstr_chunk(req, NULL);
 }
 
-typedef struct {
-    httpd_req_t *req;
-    history_rec_t held;     /* printed once no newer part of it follows */
-    bool have;
-} csv_t;
-
-static void csv_row(csv_t *c)
+static void csv_row(const history_rec_t *r, void *arg)
 {
+    httpd_req_t *req = arg;
     char when[24] = "", buf[96];
-    const history_rec_t *r = &c->held;
     if (r->time) {
         time_t t = r->time;
         struct tm tm;
@@ -252,17 +251,7 @@ static void csv_row(csv_t *c)
     }
     snprintf(buf, sizeof buf, "%s,%u,%02X%02X%02X%02X%02X%02X,%u,%u\n", when, r->approx, r->addr[5],
              r->addr[4], r->addr[3], r->addr[2], r->addr[1], r->addr[0], r->secs, r->high_count);
-    httpd_resp_sendstr_chunk(c->req, buf);
-}
-
-static void csv_each(const history_rec_t *r, void *arg)
-{
-    csv_t *c = arg;
-    if (c->have && c->held.id != r->id) {
-        csv_row(c);
-    }
-    c->held = *r;
-    c->have = true;
+    httpd_resp_sendstr_chunk(req, buf);
 }
 
 static esp_err_t get_csv(httpd_req_t *req)
@@ -270,13 +259,9 @@ static esp_err_t get_csv(httpd_req_t *req)
     if (!allowed(req)) {
         return refused(req);
     }
-    csv_t c = { .req = req };
     httpd_resp_set_type(req, "text/csv");
     httpd_resp_sendstr_chunk(req, "ended,approximate,brush,seconds,too_hard\n");
-    history_each(csv_each, &c);
-    if (c.have) {
-        csv_row(&c);
-    }
+    history_sessions(csv_row, req);
     return httpd_resp_sendstr_chunk(req, NULL);
 }
 
@@ -293,17 +278,31 @@ static esp_err_t get_settings(httpd_req_t *req)
     const esp_app_desc_t *d = esp_app_get_description();
     brightness_cfg_t l;
     backlight_get_config(&l);
-    char name[100], buf[560];
+    char name[100], buf[560], one[6 * BRUSH_NAME_MAX + 60];
     json_str(name, sizeof name, p.name);
     snprintf(buf, sizeof buf,
              "{\"weather_enabled\":%s,\"auto\":%s,\"known\":%s,\"lat\":\"%s\",\"lon\":\"%s\",\"name\":\"%s\","
              "\"unit\":\"%c\",\"sound\":%s,\"sens\":%d,\"version\":\"%s %s %s\","
-             "\"light\":[%d,%d,%d],\"period\":%d,\"nfrom\":%d,\"nto\":%d}",
+             "\"light\":[%d,%d,%d],\"period\":%d,\"nfrom\":%d,\"nto\":%d,\"brushes\":[",
              p.enabled ? "true" : "false", p.automatic ? "true" : "false", p.known ? "true" : "false", p.lat, p.lon, name,
              p.fahrenheit ? 'f' : 'c', sound ? "true" : "false", sens, d->version, d->date, d->time,
              l.level[0], l.level[1], l.level[2], backlight_period(), l.night_from, l.night_to);
     httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, buf);
+    httpd_resp_sendstr_chunk(req, buf);
+    brush_t b[BRUSH_SLOTS];
+    brushes_snapshot(b);
+    const char *sep = "";
+    for (int i = 0; i < BRUSH_SLOTS; i++) {
+        if (b[i].assigned) {
+            brush_name(name, sizeof name, &b[i], i);
+            snprintf(one, sizeof one, "%s{\"slot\":%d,\"name\":\"%s\",\"clock\":%s}", sep, i, name,
+                     b[i].clock_hidden ? "false" : "true");
+            httpd_resp_sendstr_chunk(req, one);
+            sep = ",";
+        }
+    }
+    httpd_resp_sendstr_chunk(req, "]}");
+    return httpd_resp_sendstr_chunk(req, NULL);
 }
 
 /* The last 3.2 s of loudness, polled by the settings page while it is open. */
@@ -328,7 +327,8 @@ static esp_err_t get_sound(httpd_req_t *req)
 
 /* Form fields, each optional: place=auto | place=manual&lat=..&lon=..&name=..,
  * unit=c|f, sound=0|1, sens=1..3, light0|light1|light2 (day, evening, night)
- * =2..100, nfrom|nto=0..23. A changed light level is shown for a moment. */
+ * =2..100, nfrom|nto=0..23, clock0|clock1=0|1 (show that brush on the clock
+ * screen). A changed light level is shown for a moment. */
 static esp_err_t post_settings(httpd_req_t *req)
 {
     if (!allowed(req) || !same_site(req)) {
@@ -375,6 +375,17 @@ static esp_err_t post_settings(httpd_req_t *req)
     hours = rf == FORM_OK || rt == FORM_OK;
     light.night_from = from;
     light.night_to = to;
+    int clock[BRUSH_SLOTS];
+    bool clocks = false;
+    brush_t b[BRUSH_SLOTS];
+    brushes_snapshot(b);
+    for (int i = 0; i < BRUSH_SLOTS; i++) {
+        const char key[] = { 'c', 'l', 'o', 'c', 'k', (char)('0' + i), '\0' };
+        clock[i] = -1;
+        form_t r = form_int(body, key, 0, 1, &clock[i]);
+        ok = ok && r != FORM_BAD && (r != FORM_OK || b[i].assigned);
+        clocks |= r == FORM_OK;
+    }
     bool manual = ok && strcmp(place, "manual") == 0;
     ok = ok && (!place[0] || manual || strcmp(place, "auto") == 0 || strcmp(place, "off") == 0) &&
          (!manual || (form_value(body, "lat", lat, sizeof lat) == FORM_OK && form_coordinate(lat, 90) &&
@@ -382,7 +393,7 @@ static esp_err_t post_settings(httpd_req_t *req)
          (!unit[0] || unit[0] == 'c' || unit[0] == 'f') &&
          (!sound[0] || sound[0] == '0' || sound[0] == '1') &&
          (!sens[0] || (sens[0] >= '1' && sens[0] <= '3')) &&
-         (place[0] || unit[0] || sound[0] || sens[0] || preview >= 0 || hours);
+         (place[0] || unit[0] || sound[0] || sens[0] || preview >= 0 || hours || clocks);
     if (!ok) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad settings");
         return ESP_OK;
@@ -402,6 +413,11 @@ static esp_err_t post_settings(httpd_req_t *req)
     }
     if (preview >= 0) {
         backlight_preview(preview);
+    }
+    for (int i = 0; i < BRUSH_SLOTS; i++) {
+        if (clock[i] >= 0) {
+            brushes_set_clock(i, clock[i]);
+        }
     }
     if (sound[0] || sens[0]) {
         bool on;

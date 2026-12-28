@@ -173,3 +173,38 @@ void history_each(void (*cb)(const history_rec_t *r, void *arg), void *arg)
         }
     }
 }
+
+/* A resumed session is stored again, perhaps after one of another brush. The
+ * newest records are held back until no later part of them is to be expected. */
+#define HELD 8
+typedef struct {
+    void (*cb)(const history_rec_t *r, void *arg);
+    void *arg;
+    history_rec_t r[HELD];
+    int n;
+} held_t;
+
+static void hold(const history_rec_t *r, void *arg)
+{
+    held_t *h = arg;
+    for (int i = 0; i < h->n; i++) {
+        if (h->r[i].id == r->id) {
+            h->r[i] = *r;
+            return;
+        }
+    }
+    if (h->n == HELD) {
+        h->cb(&h->r[0], h->arg);
+        memmove(&h->r[0], &h->r[1], sizeof(h->r[0]) * --h->n);
+    }
+    h->r[h->n++] = *r;
+}
+
+void history_sessions(void (*cb)(const history_rec_t *r, void *arg), void *arg)
+{
+    held_t h = { .cb = cb, .arg = arg };
+    history_each(hold, &h);
+    for (int i = 0; i < h.n; i++) {
+        cb(&h.r[i], arg);
+    }
+}
